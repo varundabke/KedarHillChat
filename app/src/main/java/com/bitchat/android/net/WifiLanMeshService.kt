@@ -155,7 +155,15 @@ class WifiLanMeshService private constructor(private val context: Context) : Tra
 
     fun hasPeer(peerID: String): Boolean {
         val clean = peerID.removePrefix("contact_").removePrefix("nostr_").trim().lowercase()
-        return discoveredPeers.containsKey(clean) || discoveredPeers.containsKey(clean.take(16))
+        val mappedBle = com.bitchat.android.favorites.FavoritesPersistenceService.shared.findPeerIDForNostrPubkey(clean)
+            ?: com.bitchat.android.favorites.FavoritesPersistenceService.shared.findPeerIDForNostrPubkey(peerID)
+        val mappedNostr = com.bitchat.android.favorites.FavoritesPersistenceService.shared.findNostrPubkeyForPeerID(clean)
+            ?: com.bitchat.android.favorites.FavoritesPersistenceService.shared.findNostrPubkeyForPeerID(peerID)
+
+        return discoveredPeers.containsKey(clean)
+            || discoveredPeers.containsKey(clean.take(16))
+            || (mappedBle != null && (discoveredPeers.containsKey(mappedBle.lowercase()) || discoveredPeers.containsKey(mappedBle.take(16).lowercase())))
+            || (mappedNostr != null && (discoveredPeers.containsKey(mappedNostr.lowercase()) || discoveredPeers.containsKey(mappedNostr.take(16).lowercase())))
     }
 
     fun getDiscoveredPeers(): List<PeerEndpoint> = discoveredPeers.values.toList()
@@ -279,9 +287,9 @@ class WifiLanMeshService private constructor(private val context: Context) : Tra
             port = localPort
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                 setAttribute("peer_id", myPeerID)
-                val nick = AppStateStore.nickname.value
-                if (nick.isNotBlank()) {
-                    setAttribute("nickname", nick)
+                val nostrPub = runCatching { com.bitchat.android.nostr.NostrIdentityBridge.getCurrentNostrIdentity(context)?.publicKeyHex }.getOrNull()
+                if (!nostrPub.isNullOrBlank()) {
+                    setAttribute("nostr_pubkey", nostrPub)
                 }
             }
         }
@@ -335,10 +343,12 @@ class WifiLanMeshService private constructor(private val context: Context) : Tra
                             val port = serviceInfo.port
                             var peerId = ""
                             var nick: String? = null
+                            var nostrPub: String? = null
 
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                                 peerId = serviceInfo.attributes["peer_id"]?.let { String(it) } ?: ""
                                 nick = serviceInfo.attributes["nickname"]?.let { String(it) }
+                                nostrPub = serviceInfo.attributes["nostr_pubkey"]?.let { String(it) }?.trim()?.lowercase()
                             }
                             if (peerId.isBlank() && serviceInfo.serviceName.startsWith("Kedar_")) {
                                 peerId = serviceInfo.serviceName.removePrefix("Kedar_")
@@ -349,6 +359,11 @@ class WifiLanMeshService private constructor(private val context: Context) : Tra
                                 val endpoint = PeerEndpoint(clean, host, port, serviceInfo.serviceName, nick)
                                 discoveredPeers[clean] = endpoint
                                 discoveredPeers[clean.take(16)] = endpoint
+                                if (!nostrPub.isNullOrBlank()) {
+                                    discoveredPeers[nostrPub] = endpoint
+                                    discoveredPeers[nostrPub.take(16)] = endpoint
+                                    com.bitchat.android.favorites.FavoritesPersistenceService.shared.updateNostrPublicKeyForPeerID(clean, nostrPub)
+                                }
                                 nick?.let { com.bitchat.android.nostr.GeohashAliasRegistry.putNickname(clean, it) }
                                 Log.i(TAG, "Discovered Wi-Fi LAN Peer: $clean at ${host.hostAddress}:$port ($nick)")
                             }
@@ -391,7 +406,16 @@ class WifiLanMeshService private constructor(private val context: Context) : Tra
 
     fun sendPrivateMessage(content: String, toPeerID: String, recipientNickname: String?, messageID: String): Boolean {
         val clean = toPeerID.removePrefix("contact_").removePrefix("nostr_").trim().lowercase()
-        val endpoint = discoveredPeers[clean] ?: discoveredPeers[clean.take(16)] ?: return false
+        val mappedBle = com.bitchat.android.favorites.FavoritesPersistenceService.shared.findPeerIDForNostrPubkey(clean)
+            ?: com.bitchat.android.favorites.FavoritesPersistenceService.shared.findPeerIDForNostrPubkey(toPeerID)
+        val mappedNostr = com.bitchat.android.favorites.FavoritesPersistenceService.shared.findNostrPubkeyForPeerID(clean)
+            ?: com.bitchat.android.favorites.FavoritesPersistenceService.shared.findNostrPubkeyForPeerID(toPeerID)
+
+        val endpoint = discoveredPeers[clean]
+            ?: discoveredPeers[clean.take(16)]
+            ?: mappedBle?.let { discoveredPeers[it.lowercase()] ?: discoveredPeers[it.take(16).lowercase()] }
+            ?: mappedNostr?.let { discoveredPeers[it.lowercase()] ?: discoveredPeers[it.take(16).lowercase()] }
+            ?: return false
 
         try {
             val pm = PrivateMessagePacket(messageID = messageID, content = content)

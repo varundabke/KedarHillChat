@@ -134,6 +134,17 @@ class MessageRouter private constructor(
         val wifiLan = com.bitchat.android.net.WifiLanMeshService.getInstance(context)
         val wifiDirect = com.bitchat.android.net.WifiDirectMeshService.getInstance(context)
 
+        val targetCandidates = listOfNotNull(
+            targetID,
+            toPeerID,
+            meshTarget,
+            nostrTarget,
+            conversationID.removePrefix("contact_").removePrefix("nostr_")
+        ).distinct()
+
+        val lanKey = targetCandidates.firstOrNull { wifiLan.hasPeer(it) }
+        val p2pKey = targetCandidates.firstOrNull { wifiDirect.hasPeer(it) }
+
         if (meshTarget != null && isBtOn && hasDiscoveredPeer) {
             val hasSession = mesh.hasEstablishedSession(meshTarget)
             if (hasSession) {
@@ -149,19 +160,19 @@ class MessageRouter private constructor(
                 kickHandshake(conversationID, meshTarget, immediate = true)
                 return RouteResult.MESH
             }
-        } else if (wifiLan.hasPeer(targetID)) {
-            val sent = wifiLan.sendPrivateMessage(content, targetID, recipientNickname, messageID)
+        } else if (lanKey != null) {
+            val sent = wifiLan.sendPrivateMessage(content, lanKey, recipientNickname, messageID)
             if (sent) {
-                Log.i("TRANSPORT_CHECK", ">>> SENT VIA LOCAL WIFI LAN (ROUTER) to $targetID msg_id=${messageID.take(8)} <<<")
+                Log.i("TRANSPORT_CHECK", ">>> SENT VIA LOCAL WIFI LAN (ROUTER) to $lanKey msg_id=${messageID.take(8)} <<<")
                 MessageRoutingLogTracker.log(messageID, "Routing directly via Local Wi-Fi LAN (Router / mDNS)...")
                 return RouteResult.WIFI_LAN
             }
             // If LAN failed, proceed to Wi-Fi Direct or Nostr
             MessageRoutingLogTracker.log(messageID, "Local Wi-Fi LAN send failed. Falling back to next transport...")
-            if (wifiDirect.hasPeer(targetID)) {
-                val directSent = wifiDirect.sendPrivateMessage(content, targetID, recipientNickname, messageID)
+            if (p2pKey != null) {
+                val directSent = wifiDirect.sendPrivateMessage(content, p2pKey, recipientNickname, messageID)
                 if (directSent) {
-                    Log.i("TRANSPORT_CHECK", ">>> SENT VIA WI-FI DIRECT to $targetID msg_id=${messageID.take(8)} <<<")
+                    Log.i("TRANSPORT_CHECK", ">>> SENT VIA WI-FI DIRECT to $p2pKey msg_id=${messageID.take(8)} <<<")
                     MessageRoutingLogTracker.log(messageID, "Routing directly via Wi-Fi Direct (P2P)...")
                     return RouteResult.WIFI_AWARE
                 }
@@ -172,10 +183,10 @@ class MessageRouter private constructor(
                 return RouteResult.NOSTR
             }
             return RouteResult.DROPPED
-        } else if (wifiDirect.hasPeer(targetID)) {
-            val directSent = wifiDirect.sendPrivateMessage(content, targetID, recipientNickname, messageID)
+        } else if (p2pKey != null) {
+            val directSent = wifiDirect.sendPrivateMessage(content, p2pKey, recipientNickname, messageID)
             if (directSent) {
-                Log.i("TRANSPORT_CHECK", ">>> SENT VIA WI-FI DIRECT to $targetID msg_id=${messageID.take(8)} <<<")
+                Log.i("TRANSPORT_CHECK", ">>> SENT VIA WI-FI DIRECT to $p2pKey msg_id=${messageID.take(8)} <<<")
                 MessageRoutingLogTracker.log(messageID, "Routing directly via Wi-Fi Direct (P2P)...")
                 return RouteResult.WIFI_AWARE
             }
