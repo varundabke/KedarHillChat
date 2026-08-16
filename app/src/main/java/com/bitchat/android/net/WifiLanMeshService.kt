@@ -83,7 +83,7 @@ class WifiLanMeshService private constructor(private val context: Context) : Tra
 
     fun start() {
         if (!isRunning.compareAndSet(false, true)) return
-        Log.i(TAG, "Starting Wi-Fi LAN Mesh Service (mDNS _kedarhill._tcp)...")
+        Log.i(TAG, "Starting Wi-Fi LAN Mesh Service (mDNS _kedarhill._tcp & UDP Beacons)...")
 
         TransportBridgeService.register("LAN", this)
         registerNetworkCallback()
@@ -91,6 +91,7 @@ class WifiLanMeshService private constructor(private val context: Context) : Tra
         if (bound) {
             registerNsdService()
             startNsdDiscovery()
+            startUdpBeaconAndListener()
         }
     }
 
@@ -103,6 +104,8 @@ class WifiLanMeshService private constructor(private val context: Context) : Tra
         stopNsdDiscovery()
         unregisterNsdService()
         stopTcpServer()
+        runCatching { udpSocket?.close() }
+        udpSocket = null
         activeClientSockets.values.forEach { runCatching { it.close() } }
         activeClientSockets.clear()
         discoveredPeers.clear()
@@ -402,6 +405,103 @@ class WifiLanMeshService private constructor(private val context: Context) : Tra
             try { nsdManager?.stopServiceDiscovery(it) } catch (_: Exception) { }
             discoveryListener = null
         }
+    }
+
+    private var udpSocket: java.net.DatagramSocket? = null
+    private val UDP_PORT = 44220
+
+    private fun startUdpBeaconAndListener() {
+        scope.launch(Dispatchers.IO) {
+            try {
+                val s = java.net.DatagramSocket(null).apply {
+                    reuseAddress = true
+                    broadcast = true
+                    bind(java.net.InetSocketAddress(UDP_PORT))
+                }
+                udpSocket = s
+                Log.i(TAG, "Wi-Fi LAN UDP Beacon Listener bound on port $UDP_PORT")
+
+                // Launch sender
+                launch {
+                    while (isRunning.get() && !s.isClosed) {
+                        try {
+                            sendUdpBeacon(s)
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Error sending UDP beacon: ${e.message}")
+                        }
+                        delay(3000)
+                    }
+                }
+
+                // Launch receiver
+                val buffer = ByteArray(2048)
+                while (isRunning.get() && !s.isClosed) {
+                    try {
+                        val packet = java.net.DatagramPacket(buffer, buffer.size)
+                        s.receive(packet)
+                        val text = String(packet.data, 0, packet.length, Charsets.UTF_8)
+                        handleUdpBeacon(text, packet.address)
+                    } catch (e: Exception) {
+                        if (!isRunning.get()) break
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to start UDP beacon listener on port $UDP_PORT: ${e.message}")
+            }
+        }
+    }
+
+    private fun sendUdpBeacon(socket: java.net.DatagramSocket) {
+        val nostrPub = runCatching { com.bitchat.android.nostr.NostrIdentityBridge.getCurrentNostrIdentity(context)?.publicKeyHex }.getOrNull() ?: ""
+        val nick = AppStateStore.nickname.value
+        val json = org.json.JSONObject().apply {
+            put("cmd", "BEACON")
+            put("peer_id", myPeerID)
+            put("nostr_pubkey", nostrPub)
+            put("nick", nick)
+            put("port", localPort)
+        }.toString()
+
+        val bytes = json.toByteArray(Charsets.UTF_8)
+        val broadcastAddresses = listOf(
+            InetAddress.getByName("255.255.255.255"),
+            InetAddress.getByName("192.168.1.255")
+        )
+        for (addr in broadcastAddresses) {
+            try {
+                val packet = java.net.DatagramPacket(bytes, bytes.size, addr, UDP_PORT)
+                socket.send(packet)
+            } catch (_: Exception) { }
+        }
+    }
+
+    private fun handleUdpBeacon(jsonStr: String, fromAddr: InetAddress) {
+        try {
+            val json = org.json.JSONObject(jsonStr)
+            if (json.optString("cmd") != "BEACON") return
+            val peerId = json.optString("peer_id").trim().lowercase()
+            if (peerId.isBlank() || peerId == myPeerID.lowercase() || peerId == myPeerID.take(16).lowercase()) return
+
+            val nostrPub = json.optString("nostr_pubkey").trim().lowercase()
+            val nick = json.optString("nick").takeIf { it.isNotBlank() }
+            val port = json.optInt("port", DEFAULT_PORT)
+
+            val endpoint = PeerEndpoint(peerId, fromAddr, port, "Kedar_${peerId.take(8)}", nick)
+            discoveredPeers[peerId] = endpoint
+            discoveredPeers[peerId.take(16)] = endpoint
+            if (nostrPub.isNotBlank()) {
+                discoveredPeers[nostrPub] = endpoint
+                discoveredPeers[nostrPub.take(16)] = endpoint
+                com.bitchat.android.favorites.FavoritesPersistenceService.shared.updateNostrPublicKeyForPeerID(peerId, nostrPub)
+                com.bitchat.android.favorites.FavoritesPersistenceService.shared.updateNostrPublicKeyForPeerID(peerId.take(16), nostrPub)
+                com.bitchat.android.nostr.GeohashAliasRegistry.put(peerId, nostrPub)
+                com.bitchat.android.nostr.GeohashAliasRegistry.put(peerId.take(16), nostrPub)
+            }
+            nick?.let {
+                com.bitchat.android.nostr.GeohashAliasRegistry.putNickname(peerId, it)
+                if (nostrPub.isNotBlank()) com.bitchat.android.nostr.GeohashAliasRegistry.putNickname(nostrPub, it)
+            }
+        } catch (_: Exception) { }
     }
 
     fun sendPrivateMessage(content: String, toPeerID: String, recipientNickname: String?, messageID: String): Boolean {

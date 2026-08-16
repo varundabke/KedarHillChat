@@ -652,6 +652,16 @@ def main():
     # Run Case 10: Wi-Fi Direct (P2P) Direct Transport
     res10 = run_case_10_wifi_direct_p2p_transport(args.samsung, args.pixel)
     all_results.append(res10)
+    time.sleep(2)
+
+    # Run Case 11: Receiver BLE OFF (Wi-Fi ON) vs Sender BLE+Wi-Fi ON -> Local Wi-Fi LAN
+    res11 = run_case_11_receiver_ble_off_sender_both_on(args.samsung, args.pixel)
+    all_results.append(res11)
+    time.sleep(2)
+
+    # Run Case 12: Receiver BLE & Wi-Fi OFF vs Sender BLE+Wi-Fi ON -> Nostr Relay Fallback
+    res12 = run_case_12_receiver_ble_and_wifi_off_sender_both_on(args.samsung, args.pixel)
+    all_results.append(res12)
 
     # Restore Radios to normal state on both devices
     print("\n" + "=" * 80)
@@ -663,7 +673,7 @@ def main():
 
     # Print Summary Table
     print("\n" + "=" * 80)
-    print("  FINAL MATRIX TEST SUMMARY (ALL 10 SCENARIOS)")
+    print("  FINAL MATRIX TEST SUMMARY (ALL 12 SCENARIOS)")
     print("=" * 80)
     print(f"{'Scenario':<85} | {'S->P':<6} | {'P Recv':<8} | {'P->S':<6} | {'S Recv':<8} | {'Status'}")
     print("-" * 135)
@@ -760,5 +770,177 @@ def run_case_10_wifi_direct_p2p_transport(samsung_serial: str, pixel_serial: str
     }
 
 
+def run_case_11_receiver_ble_off_sender_both_on(samsung_serial: str, pixel_serial: str) -> dict:
+    name = "Case 11: Receiver (Pixel) BLE OFF, Sender (Samsung) Both ON -> Local Wi-Fi Router Transport"
+    print("\n" + "=" * 80)
+    print(f">> RUNNING SCENARIO: {name}")
+    print("=" * 80)
+
+    samsung_peer = PEER_IDS.get(samsung_serial, "5ecc7095600dafbe")
+    pixel_peer = PEER_IDS.get(pixel_serial, "86723f4fcd977df2")
+    samsung_email = EMAILS.get(samsung_serial, "varundabke@gmail.com")
+    pixel_email = EMAILS.get(pixel_serial, "varunautomation9@gmail.com")
+
+    # Step 1: Samsung (Sender) has BLE ON + Wi-Fi ON; Pixel (Receiver) has BLE OFF + Wi-Fi ON
+    print("\n[Phase 1] Configuring Radios: Samsung [BLE ON, Wi-Fi ON] | Pixel [BLE OFF, Wi-Fi ON]...")
+    set_bluetooth(samsung_serial, True)
+    set_wifi(samsung_serial, True)
+    set_bluetooth(pixel_serial, False)
+    set_wifi(pixel_serial, True)
+    time.sleep(5)
+
+    # Step 2: Samsung sends message to Pixel
+    msg_id = f"msg_case11_{int(time.time())}"
+    msg_text = f"Hello_Samsung_to_Pixel_Case11_WiFi_LAN_{msg_id}"
+    print(f"\n[Phase 2] Samsung sending to Pixel via Local Wi-Fi Router...")
+    print(f"      Content: '{msg_text}' (ID: {msg_id})")
+
+    send_res = send_testhook(samsung_serial, "dm_send", {
+        "peer": pixel_peer,
+        "content": msg_text,
+        "msg_id": msg_id
+    })
+    print(f"      Samsung Send Result: {send_res}")
+    step1_send = (send_res.get("status") == "ok")
+
+    # Step 3: Check Samsung's UI Routing logs
+    time.sleep(2)
+    samsung_logs = get_routing_logs(samsung_serial, msg_id)
+    print(f"      Samsung UI Routing Logs ({len(samsung_logs)} entries):")
+    for log in samsung_logs:
+        print(f"        * {log}")
+
+    # Step 4: Wait for Pixel to receive message
+    print(f"\n[Phase 3] Waiting for Pixel to receive message over Local Wi-Fi...")
+    recv_res = send_testhook(pixel_serial, "dm_recv", {
+        "contains": msg_id,
+        "timeout_ms": 25000
+    }, timeout_ms=30000)
+    print(f"      Pixel Receive Result: {recv_res}")
+    step2_recv = (recv_res.get("status") == "ok")
+
+    # Step 5: Pixel replies back to Samsung
+    reply_id = f"reply_case11_{int(time.time())}"
+    reply_text = f"ACK_Pixel_to_Samsung_Case11_{reply_id}"
+    print(f"\n[Phase 4] Pixel replying to Samsung ({samsung_peer} / {samsung_email})...")
+    reply_res = send_testhook(pixel_serial, "dm_send", {
+        "peer": samsung_peer,
+        "content": reply_text,
+        "msg_id": reply_id
+    })
+    print(f"      Pixel Reply Send Result: {reply_res}")
+    step3_reply = (reply_res.get("status") == "ok")
+
+    # Step 6: Wait for Samsung to receive reply
+    print(f"\n[Phase 5] Waiting for Samsung to receive reply...")
+    samsung_recv_res = send_testhook(samsung_serial, "dm_recv", {
+        "contains": reply_id,
+        "timeout_ms": 25000
+    }, timeout_ms=30000)
+    print(f"      Samsung Receive Result: {samsung_recv_res}")
+    step4_recv = (samsung_recv_res.get("status") == "ok")
+
+    all_passed = step1_send and step2_recv and step3_reply and step4_recv
+    print(f"\n Scenario '{name}' Result: {'[PASS]' if all_passed else '[FAIL]'}")
+
+    return {
+        "scenario": name,
+        "step1_send_samsung_to_pixel": step1_send,
+        "step2_recv_pixel": step2_recv,
+        "step3_reply_pixel_to_samsung": step3_reply,
+        "step4_recv_samsung": step4_recv,
+        "duration_ms": 0
+    }
+
+
+def run_case_12_receiver_ble_and_wifi_off_sender_both_on(samsung_serial: str, pixel_serial: str) -> dict:
+    name = "Case 12: Receiver (Pixel) BLE & Wi-Fi OFF, Sender (Samsung) Both ON -> Nostr Relay Fallback"
+    print("\n" + "=" * 80)
+    print(f">> RUNNING SCENARIO: {name}")
+    print("=" * 80)
+
+    samsung_peer = PEER_IDS.get(samsung_serial, "5ecc7095600dafbe")
+    pixel_peer = PEER_IDS.get(pixel_serial, "86723f4fcd977df2")
+    samsung_email = EMAILS.get(samsung_serial, "varundabke@gmail.com")
+    pixel_email = EMAILS.get(pixel_serial, "varunautomation9@gmail.com")
+
+    # Step 1: Samsung has BLE ON + Wi-Fi ON; Pixel has BLE OFF + Wi-Fi OFF
+    print("\n[Phase 1] Configuring Radios: Samsung [BLE ON, Wi-Fi ON] | Pixel [BLE OFF, Wi-Fi OFF]...")
+    set_bluetooth(samsung_serial, True)
+    set_wifi(samsung_serial, True)
+    set_bluetooth(pixel_serial, False)
+    set_wifi(pixel_serial, False)
+    time.sleep(5)
+
+    # Step 2: Samsung sends message to Pixel (Will route via Nostr Relays)
+    msg_id = f"msg_case12_{int(time.time())}"
+    msg_text = f"Hello_Samsung_to_Pixel_Case12_Nostr_Relay_{msg_id}"
+    print(f"\n[Phase 2] Samsung sending to Pixel (Expect Nostr Relay Store-and-Forward)...")
+    print(f"      Content: '{msg_text}' (ID: {msg_id})")
+
+    send_res = send_testhook(samsung_serial, "dm_send", {
+        "peer": pixel_peer,
+        "content": msg_text,
+        "msg_id": msg_id
+    })
+    print(f"      Samsung Send Result: {send_res}")
+    step1_send = (send_res.get("status") == "ok")
+
+    # Step 3: Check Samsung's UI Routing logs
+    time.sleep(2)
+    samsung_logs = get_routing_logs(samsung_serial, msg_id)
+    print(f"      Samsung UI Routing Logs ({len(samsung_logs)} entries):")
+    for log in samsung_logs:
+        print(f"        * {log}")
+
+    # Step 4: Reconnect Pixel Wi-Fi so it can fetch from relays
+    print(f"\n[Phase 3] Turning ON Pixel Wi-Fi to fetch held Nostr message...")
+    set_wifi(pixel_serial, True)
+    time.sleep(10)
+
+    # Step 5: Wait for Pixel to receive message from Nostr relays
+    print(f"\n[Phase 4] Waiting for Pixel to receive message from Nostr relays...")
+    recv_res = send_testhook(pixel_serial, "dm_recv", {
+        "contains": msg_id,
+        "timeout_ms": 30000
+    }, timeout_ms=35000)
+    print(f"      Pixel Receive Result: {recv_res}")
+    step2_recv = (recv_res.get("status") == "ok")
+
+    # Step 6: Pixel replies back to Samsung
+    reply_id = f"reply_case12_{int(time.time())}"
+    reply_text = f"ACK_Pixel_to_Samsung_Case12_{reply_id}"
+    print(f"\n[Phase 5] Pixel replying to Samsung ({samsung_peer} / {samsung_email})...")
+    reply_res = send_testhook(pixel_serial, "dm_send", {
+        "peer": samsung_peer,
+        "content": reply_text,
+        "msg_id": reply_id
+    })
+    print(f"      Pixel Reply Send Result: {reply_res}")
+    step3_reply = (reply_res.get("status") == "ok")
+
+    # Step 7: Wait for Samsung to receive reply
+    print(f"\n[Phase 6] Waiting for Samsung to receive reply...")
+    samsung_recv_res = send_testhook(samsung_serial, "dm_recv", {
+        "contains": reply_id,
+        "timeout_ms": 25000
+    }, timeout_ms=30000)
+    print(f"      Samsung Receive Result: {samsung_recv_res}")
+    step4_recv = (samsung_recv_res.get("status") == "ok")
+
+    all_passed = step1_send and step2_recv and step3_reply and step4_recv
+    print(f"\n Scenario '{name}' Result: {'[PASS]' if all_passed else '[FAIL]'}")
+
+    return {
+        "scenario": name,
+        "step1_send_samsung_to_pixel": step1_send,
+        "step2_recv_pixel": step2_recv,
+        "step3_reply_pixel_to_samsung": step3_reply,
+        "step4_recv_samsung": step4_recv,
+        "duration_ms": 0
+    }
+
+
 if __name__ == "__main__":
     main()
+
