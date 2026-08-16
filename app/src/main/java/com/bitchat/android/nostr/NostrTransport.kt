@@ -168,7 +168,8 @@ class NostrTransport(
                 }
                 
                 val recipientHex = ContactIdentityResolver.nostrPubkeyHex(recipientNostrPubkey)
-                if (recipientHex == null) {
+                if (recipientHex == null || recipientHex.length != 64) {
+                    Log.w(TAG, "Skipping invalid read receipt recipient: $recipientNostrPubkey")
                     scheduleNextReadAck()
                     return@launch
                 }
@@ -448,28 +449,16 @@ class NostrTransport(
      */
     private fun resolveNostrPublicKey(peerID: String): String? {
         try {
-            if (GeohashAliasRegistry.contains(peerID)) {
-                GeohashAliasRegistry.get(peerID)?.let { return it }
+            val candidate = when {
+                ContactIdentityResolver.nostrPubkeyHex(peerID) != null -> ContactIdentityResolver.nostrPubkeyHex(peerID)
+                GeohashAliasRegistry.contains(peerID) -> GeohashAliasRegistry.get(peerID)
+                ContactDirectory.resolve(peerID).nostrPubkey != null -> ContactDirectory.resolve(peerID).nostrPubkey
+                com.bitchat.android.favorites.FavoritesPersistenceService.shared.findNostrPubkeyForPeerID(peerID) != null ->
+                    com.bitchat.android.favorites.FavoritesPersistenceService.shared.findNostrPubkeyForPeerID(peerID)
+                else -> null
             }
-
-            ContactIdentityResolver.nostrPubkeyHex(peerID)?.let { return it }
-
-            ContactDirectory.resolve(peerID).nostrPubkey?.let { return it }
-
-            com.bitchat.android.favorites.FavoritesPersistenceService.shared.findNostrPubkeyForPeerID(peerID)?.let { return it }
-
-            if (ContactIdentityResolver.isNoiseKeyHex(peerID)) {
-                val noiseKey = ContactIdentityResolver.bytesFromHex(peerID) ?: return null
-                val favoriteStatus = com.bitchat.android.favorites.FavoritesPersistenceService.shared.getFavoriteStatus(noiseKey)
-                if (favoriteStatus?.peerNostrPublicKey != null) return favoriteStatus.peerNostrPublicKey
-            }
-
-            if (ContactIdentityResolver.isMeshPeerId(peerID)) {
-                val fallbackStatus = com.bitchat.android.favorites.FavoritesPersistenceService.shared.getFavoriteStatus(peerID)
-                return fallbackStatus?.peerNostrPublicKey
-            }
-            
-            return null
+            val hex = candidate?.let { ContactIdentityResolver.nostrPubkeyHex(it) ?: it }
+            return hex?.takeIf { it.length == 64 }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to resolve Nostr public key for $peerID: ${e.message}")
             return null
