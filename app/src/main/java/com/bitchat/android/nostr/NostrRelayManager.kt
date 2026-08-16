@@ -129,6 +129,34 @@ class NostrRelayManager private constructor() {
     private val powerManager: com.bitchat.android.mesh.PowerManager?
         get() = appContext?.let { com.bitchat.android.mesh.PowerManager.getInstance(it) }
     @Volatile private var appContext: android.content.Context? = null
+
+    fun setContext(context: android.content.Context) {
+        if (appContext != null) return
+        appContext = context.applicationContext
+        registerNetworkCallback(context.applicationContext)
+    }
+
+    private fun registerNetworkCallback(ctx: android.content.Context) {
+        try {
+            val cm = ctx.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager ?: return
+            val request = android.net.NetworkRequest.Builder()
+                .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            cm.registerNetworkCallback(request, object : android.net.ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: android.net.Network) {
+                    Log.i(TAG, "🌐 Internet available - reconnecting Nostr relays and refreshing subscriptions")
+                    scope.launch {
+                        delay(1000)
+                        if (desiredConnected.get()) {
+                            connect()
+                        }
+                    }
+                }
+            })
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to register network callback for Nostr relays: ${e.message}")
+        }
+    }
     
     // OkHttp client for WebSocket connections (via provider to honor Tor)
     private val httpClient: OkHttpClient

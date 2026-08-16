@@ -58,6 +58,7 @@ class NostrClient private constructor(private val context: Context) {
                     Log.i(TAG, "✅ Nostr identity loaded: ${currentIdentity!!.getShortNpub()}")
                     
                     // Connect to relays
+                    relayManager.setContext(context)
                     relayManager.connect()
                     
                     _isInitialized.value = true

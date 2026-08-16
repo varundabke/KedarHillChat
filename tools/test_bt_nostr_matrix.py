@@ -65,6 +65,20 @@ def set_wifi(serial: str, enable: bool):
     time.sleep(2)
 
 
+def set_airplane_mode(serial: str, enable: bool):
+    state_str = "enable" if enable else "disable"
+    print(f"[{serial}] Setting Airplane Mode -> {state_str.upper()}...")
+    run_adb(serial, ["shell", "cmd", "connectivity", "airplane-mode", state_str])
+    time.sleep(2)
+
+
+def set_mobile_data(serial: str, enable: bool):
+    state_str = "enable" if enable else "disable"
+    print(f"[{serial}] Setting Mobile Data -> {state_str.upper()}...")
+    run_adb(serial, ["shell", "svc", "data", state_str])
+    time.sleep(1)
+
+
 def restart_app(serial: str):
     print(f"[{serial}] Relaunching app fresh...")
     run_adb(serial, ["shell", "am", "force-stop", "com.suntech.kedarhillchat"])
@@ -662,10 +676,19 @@ def main():
     # Run Case 12: Receiver BLE & Wi-Fi OFF vs Sender BLE+Wi-Fi ON -> Nostr Relay Fallback
     res12 = run_case_12_receiver_ble_and_wifi_off_sender_both_on(args.samsung, args.pixel)
     all_results.append(res12)
+    time.sleep(2)
+
+    # Run Case 13: Reverse Connectivity Ramp-Up: Airplane Cold Launch -> Mobile Data Nostr -> Wi-Fi Router LAN -> BLE Mesh Direct
+    res13 = run_case_13_reverse_progressive_radio_ramp_up(args.samsung, args.pixel)
+    all_results.append(res13)
 
     # Restore Radios to normal state on both devices
     print("\n" + "=" * 80)
-    print("  Restoring Wi-Fi and Bluetooth to ENABLED on both devices...")
+    print("  Restoring Wi-Fi, Mobile Data and Bluetooth to ENABLED on both devices...")
+    set_airplane_mode(args.samsung, False)
+    set_airplane_mode(args.pixel, False)
+    set_mobile_data(args.samsung, True)
+    set_mobile_data(args.pixel, True)
     set_wifi(args.samsung, True)
     set_wifi(args.pixel, True)
     set_bluetooth(args.samsung, True)
@@ -673,18 +696,18 @@ def main():
 
     # Print Summary Table
     print("\n" + "=" * 80)
-    print("  FINAL MATRIX TEST SUMMARY (ALL 12 SCENARIOS)")
+    print("  FINAL MATRIX TEST SUMMARY (ALL 13 SCENARIOS)")
     print("=" * 80)
-    print(f"{'Scenario':<85} | {'S->P':<6} | {'P Recv':<8} | {'P->S':<6} | {'S Recv':<8} | {'Status'}")
-    print("-" * 135)
+    print(f"{'Scenario':<95} | {'S->P':<6} | {'P Recv':<8} | {'P->S':<6} | {'S Recv':<8} | {'Status'}")
+    print("-" * 145)
     for r in all_results:
         s1 = "PASS" if r["step1_send_samsung_to_pixel"] else "FAIL"
         s2 = "PASS" if r["step2_recv_pixel"] else "FAIL"
         s3 = "PASS" if r["step3_reply_pixel_to_samsung"] else "FAIL"
         s4 = "PASS" if r["step4_recv_samsung"] else "FAIL"
         status = "[PASS]" if (s1 == "PASS" and s2 == "PASS" and s3 == "PASS" and s4 == "PASS") else "[FAIL]"
-        print(f"{r['scenario']:<85} | {s1:<6} | {s2:<8} | {s3:<6} | {s4:<8} | {status}")
-    print("=" * 135 + "\n")
+        print(f"{r['scenario']:<95} | {s1:<6} | {s2:<8} | {s3:<6} | {s4:<8} | {status}")
+    print("=" * 145 + "\n")
 
 
 def run_case_10_wifi_direct_p2p_transport(samsung_serial: str, pixel_serial: str) -> dict:
@@ -941,6 +964,180 @@ def run_case_12_receiver_ble_and_wifi_off_sender_both_on(samsung_serial: str, pi
     }
 
 
+def run_case_13_reverse_progressive_radio_ramp_up(samsung_serial: str, pixel_serial: str) -> dict:
+    name = "Case 13: Reverse Radio Ramp-Up: Airplane Cold Launch -> Mobile Data Nostr -> Wi-Fi Router LAN -> BLE Mesh Direct"
+    print("\n" + "=" * 80)
+    print(f">> RUNNING SCENARIO: {name}")
+    print("=" * 80)
+
+    samsung_peer = PEER_IDS.get(samsung_serial, "5ecc7095600dafbe")
+    pixel_peer = PEER_IDS.get(pixel_serial, "86723f4fcd977df2")
+    samsung_email = EMAILS.get(samsung_serial, "varundabke@gmail.com")
+    pixel_email = EMAILS.get(pixel_serial, "varunautomation9@gmail.com")
+
+    # =========================================================================
+    # STAGE 0: ZERO CONNECTIVITY (Full Airplane Mode + Cold App Launch)
+    # =========================================================================
+    print("\n[STAGE 0] Putting BOTH phones in Full Airplane Mode (Zero Radios: BT OFF, Wi-Fi OFF, Data OFF)...")
+    set_airplane_mode(samsung_serial, True)
+    set_airplane_mode(pixel_serial, True)
+    set_wifi(samsung_serial, False)
+    set_wifi(pixel_serial, False)
+    set_bluetooth(samsung_serial, False)
+    set_bluetooth(pixel_serial, False)
+    set_mobile_data(samsung_serial, False)
+    set_mobile_data(pixel_serial, False)
+
+    print("          Cold-restarting app on both phones in Airplane Mode...")
+    restart_app(samsung_serial)
+    restart_app(pixel_serial)
+    time.sleep(4)
+
+    # Test sending in Airplane Mode (Queued locally)
+    msg_stage0_id = f"msg_stage0_{int(time.time())}"
+    print(f"\n[STAGE 0] Testing offline send from Samsung to Pixel while in Airplane Mode...")
+    stage0_res = send_testhook(samsung_serial, "dm_send", {
+        "peer": pixel_peer,
+        "content": f"Offline_Stage0_{msg_stage0_id}",
+        "msg_id": msg_stage0_id
+    })
+    print(f"          Offline Send Result: {stage0_res}")
+
+    # =========================================================================
+    # STAGE 1: TURN ON MOBILE DATA ONLY (Tier 3: Nostr Relays Only)
+    # =========================================================================
+    print("\n[STAGE 1] Turning OFF Airplane Mode & Enabling Mobile Data ONLY on Sender (Wi-Fi & BT OFF)...")
+    set_airplane_mode(samsung_serial, False)
+    set_airplane_mode(pixel_serial, False)
+    set_mobile_data(samsung_serial, True)
+    set_mobile_data(pixel_serial, True)
+    set_wifi(samsung_serial, False)
+    set_wifi(pixel_serial, False)
+    set_bluetooth(samsung_serial, False)
+    set_bluetooth(pixel_serial, False)
+
+    print("          Waiting 15 seconds for Mobile Cellular & Nostr Relay connections...")
+    for s in range(15, 0, -1):
+        print(f"          ... {s}s remaining", end="\r", flush=True)
+        time.sleep(1)
+    print("          ... Done.            ")
+
+    # Send message over Mobile Data -> Nostr Relays
+    msg_stage1_id = f"msg_stage1_nostr_{int(time.time())}"
+    msg_stage1_text = f"Stage1_Mobile_Data_Nostr_{msg_stage1_id}"
+    print(f"\n[STAGE 1] Samsung sending to Pixel via Mobile Data (Expected: Nostr Relays)...")
+    print(f"          Content: '{msg_stage1_text}' (ID: {msg_stage1_id})")
+
+    stage1_send_res = send_testhook(samsung_serial, "dm_send", {
+        "peer": pixel_peer,
+        "content": msg_stage1_text,
+        "msg_id": msg_stage1_id
+    })
+    print(f"          Samsung Send Result: {stage1_send_res}")
+    step1_send = (stage1_send_res.get("status") == "ok")
+
+    time.sleep(2)
+    samsung_logs_s1 = get_routing_logs(samsung_serial, msg_stage1_id)
+    print(f"          Samsung Routing Logs:")
+    for log in samsung_logs_s1:
+        print(f"            * {log}")
+
+    # =========================================================================
+    # STAGE 2: TURN ON LOCAL WI-FI ROUTER (Tier 2: Wi-Fi LAN / mDNS & UDP Beacons)
+    # =========================================================================
+    print("\n[STAGE 2] Turning ON Wi-Fi on both phones (Bluetooth remains OFF)...")
+    set_wifi(samsung_serial, True)
+    set_wifi(pixel_serial, True)
+
+    print("          Waiting 12 seconds for Wi-Fi association, Nostr sync & UDP beacon discovery...")
+    for s in range(12, 0, -1):
+        print(f"          ... {s}s remaining", end="\r", flush=True)
+        time.sleep(1)
+    print("          ... Done.            ")
+
+    print(f"\n[STAGE 2] Verifying Pixel receives held Stage 1 Nostr message once connected...")
+    stage1_recv_res = send_testhook(pixel_serial, "dm_recv", {
+        "contains": msg_stage1_id,
+        "timeout_ms": 30000
+    }, timeout_ms=35000)
+    print(f"          Pixel Stage 1 Receive Result: {stage1_recv_res}")
+    step2_recv = (stage1_recv_res.get("status") == "ok")
+
+    # Send new message over Local Wi-Fi Router
+    msg_stage2_id = f"msg_stage2_lan_{int(time.time())}"
+    msg_stage2_text = f"Stage2_WiFi_Router_LAN_{msg_stage2_id}"
+    print(f"\n[STAGE 2] Samsung sending to Pixel via Local Wi-Fi Router (Expected: WIFI_LAN)...")
+    print(f"          Content: '{msg_stage2_text}' (ID: {msg_stage2_id})")
+
+    stage2_send_res = send_testhook(samsung_serial, "dm_send", {
+        "peer": pixel_peer,
+        "content": msg_stage2_text,
+        "msg_id": msg_stage2_id
+    })
+    print(f"          Samsung Send Result: {stage2_send_res}")
+    step3_send = (stage2_send_res.get("status") == "ok")
+
+    time.sleep(2)
+    samsung_logs_s2 = get_routing_logs(samsung_serial, msg_stage2_id)
+    print(f"          Samsung Routing Logs:")
+    for log in samsung_logs_s2:
+        print(f"            * {log}")
+
+    print(f"\n[STAGE 2] Waiting for Pixel to receive Stage 2 message over Local Wi-Fi...")
+    stage2_recv_res = send_testhook(pixel_serial, "dm_recv", {
+        "contains": msg_stage2_id,
+        "timeout_ms": 25000
+    }, timeout_ms=30000)
+    print(f"          Pixel Stage 2 Receive Result: {stage2_recv_res}")
+    step4_recv = (stage2_recv_res.get("status") == "ok")
+
+    # =========================================================================
+    # STAGE 3: TURN ON BLUETOOTH (Tier 1: Proximity BLE Mesh Direct)
+    # =========================================================================
+    print("\n[STAGE 3] Turning ON Bluetooth on both phones (All Radios active)...")
+    set_bluetooth(samsung_serial, True)
+    set_bluetooth(pixel_serial, True)
+
+    print("          Waiting 10 seconds for BLE Mesh GATT connection & Noise handshake...")
+    for s in range(10, 0, -1):
+        print(f"          ... {s}s remaining", end="\r", flush=True)
+        time.sleep(1)
+    print("          ... Done.            ")
+
+    # Pixel replies to Samsung via BLE Mesh
+    reply_stage3_id = f"reply_stage3_ble_{int(time.time())}"
+    reply_stage3_text = f"Stage3_BLE_Mesh_Reply_{reply_stage3_id}"
+    print(f"\n[STAGE 3] Pixel replying to Samsung ({samsung_peer} / {samsung_email})...")
+    reply_stage3_res = send_testhook(pixel_serial, "dm_send", {
+        "peer": samsung_peer,
+        "content": reply_stage3_text,
+        "msg_id": reply_stage3_id
+    })
+    print(f"          Pixel Reply Send Result: {reply_stage3_res}")
+    step3_reply = (reply_stage3_res.get("status") == "ok")
+
+    print(f"\n[STAGE 3] Waiting for Samsung to receive reply...")
+    samsung_stage3_recv = send_testhook(samsung_serial, "dm_recv", {
+        "contains": reply_stage3_id,
+        "timeout_ms": 25000
+    }, timeout_ms=30000)
+    print(f"          Samsung Receive Result: {samsung_stage3_recv}")
+    step4_reply_recv = (samsung_stage3_recv.get("status") == "ok")
+
+    all_passed = step1_send and step2_recv and step3_send and step4_recv and step3_reply and step4_reply_recv
+    print(f"\n Scenario '{name}' Result: {'[PASS]' if all_passed else '[FAIL]'}")
+
+    return {
+        "scenario": name,
+        "step1_send_samsung_to_pixel": step1_send,
+        "step2_recv_pixel": step2_recv,
+        "step3_reply_pixel_to_samsung": step3_reply,
+        "step4_recv_samsung": step4_reply_recv,
+        "duration_ms": 0
+    }
+
+
 if __name__ == "__main__":
     main()
+
 
