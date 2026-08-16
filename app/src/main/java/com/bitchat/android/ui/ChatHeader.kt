@@ -652,7 +652,9 @@ fun ChatHeaderContent(
     onTripleClick: () -> Unit,
     onShowAppInfo: () -> Unit,
     onLocationChannelsClick: () -> Unit,
-    onLocationNotesClick: () -> Unit
+    onLocationNotesClick: () -> Unit,
+    onFindFriendsClick: () -> Unit = {},
+    onOpenGroupRoster: () -> Unit = {}
 ) {
     val colorScheme = MaterialTheme.colorScheme
 
@@ -663,7 +665,8 @@ fun ChatHeaderContent(
                 channel = currentChannel,
                 onBackClick = onBackClick,
                 onLeaveChannel = { viewModel.leaveChannel(currentChannel) },
-                onSidebarClick = onSidebarClick
+                onSidebarClick = onSidebarClick,
+                onOpenGroupRoster = onOpenGroupRoster
             )
         }
         else -> {
@@ -676,33 +679,37 @@ fun ChatHeaderContent(
                 onSidebarClick = onSidebarClick,
                 onLocationChannelsClick = onLocationChannelsClick,
                 onLocationNotesClick = onLocationNotesClick,
+                onFindFriendsClick = onFindFriendsClick,
                 viewModel = viewModel
             )
         }
     }
 }
 
-
-
 @Composable
 private fun ChannelHeader(
     channel: String,
     onBackClick: () -> Unit,
     onLeaveChannel: () -> Unit,
-    onSidebarClick: () -> Unit
+    onSidebarClick: () -> Unit,
+    onOpenGroupRoster: () -> Unit = {}
 ) {
     val colorScheme = MaterialTheme.colorScheme
 
-    // No back affordance: the close action on the right is the way out, exactly as in a private
-    // chat. Leaving the channel outright lives on its row in the network sheet, so it does not
-    // need a second, easily-mistaken home next to the exit.
     ConversationHeader(
         leadingIconRes = R.drawable.ic_spec_chat_bubbles,
         leadingIconTint = colorScheme.primary,
         leadingContentDescription = null,
-        title = "#$channel",
-        onTitleClick = onSidebarClick
+        title = if (channel.startsWith("#")) channel else "#$channel",
+        onTitleClick = onOpenGroupRoster
     ) {
+        IconButton(onClick = onOpenGroupRoster) {
+            Icon(
+                imageVector = androidx.compose.material.icons.Icons.Default.Group,
+                contentDescription = "Group Members & Admin",
+                tint = colorScheme.primary
+            )
+        }
         CloseButton(onClick = onBackClick)
     }
 }
@@ -716,6 +723,7 @@ private fun MainHeader(
     onSidebarClick: () -> Unit,
     onLocationChannelsClick: () -> Unit,
     onLocationNotesClick: () -> Unit,
+    onFindFriendsClick: () -> Unit = {},
     viewModel: ChatViewModel
 ) {
     val colorScheme = MaterialTheme.colorScheme
@@ -777,6 +785,18 @@ private fun MainHeader(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
+                HeaderIconButton(
+                    onClick = onFindFriendsClick,
+                    contentDescription = "Find Friends by Gmail"
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PersonAdd,
+                        contentDescription = "Find Friends by Gmail",
+                        modifier = Modifier.size(HeaderIconSize),
+                        tint = colorScheme.primary
+                    )
+                }
+
                 if (hasUnreadPrivateMessages.isNotEmpty()) {
                     HeaderIconButton(
                         onClick = { viewModel.openLatestUnreadPrivateChat() },

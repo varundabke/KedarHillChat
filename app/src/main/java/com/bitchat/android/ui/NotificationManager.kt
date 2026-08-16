@@ -23,6 +23,8 @@ import com.bitchat.android.R
 import com.bitchat.android.service.ConversationNotificationReceiver
 import com.bitchat.android.services.ContactDirectory
 import com.bitchat.android.services.ConversationListPreferences
+import com.bitchat.android.nostr.GeohashAliasRegistry
+import com.bitchat.android.favorites.FavoritesPersistenceService
 import java.util.Collections
 import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
@@ -185,20 +187,33 @@ class NotificationManager(
             Log.d(TAG, "Skipping muted conversation notification")
             return
         }
+
+        val cleanId = conversationID.removePrefix("contact_").removePrefix("nostr_").removePrefix("nostr:")
+        val effectiveDisplay = GeohashAliasRegistry.getNickname(conversationID)?.takeIf { it.contains("@") }
+            ?: GeohashAliasRegistry.getNickname(cleanId)?.takeIf { it.contains("@") }
+            ?: GeohashAliasRegistry.getNickname(senderPeerID)?.takeIf { it.contains("@") }
+            ?: ContactDirectory.resolve(conversationID).displayName?.takeIf { it.contains("@") }
+            ?: ContactDirectory.resolve(senderPeerID).displayName?.takeIf { it.contains("@") }
+            ?: try {
+                FavoritesPersistenceService.shared.getFavoriteStatus(conversationID)?.peerNickname?.takeIf { it.contains("@") }
+                    ?: FavoritesPersistenceService.shared.getFavoriteStatus(cleanId)?.peerNickname?.takeIf { it.contains("@") }
+            } catch (_: Exception) { null }
+            ?: senderNickname
+
         // Only show notifications if app is in background OR user is not viewing this specific chat
         val shouldNotify = isAppInBackground ||
             (!isAppInBackground && currentPrivateChatPeer != conversationID)
         
         if (!shouldNotify) {
-            Log.d(TAG, "Skipping notification - app in foreground and viewing chat with $senderNickname")
+            Log.d(TAG, "Skipping notification - app in foreground and viewing chat with $effectiveDisplay")
             return
         }
 
-        Log.d(TAG, "Showing notification for message from $senderNickname (conversationID: $conversationID)")
+        Log.d(TAG, "Showing notification for message from $effectiveDisplay (conversationID: $conversationID)")
 
         val notification = PendingNotification(
             senderPeerID = conversationID,
-            senderNickname = senderNickname,
+            senderNickname = effectiveDisplay,
             messageContent = messageContent,
             timestamp = System.currentTimeMillis()
         )

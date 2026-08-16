@@ -115,7 +115,14 @@ sealed class NostrResponse {
     data class Notice(
         val message: String
     ) : NostrResponse()
-    
+
+    /**
+     * AUTH response - NIP-42 authentication challenge
+     */
+    data class Auth(
+        val challenge: String
+    ) : NostrResponse()
+
     /**
      * Unknown response type
      */
@@ -171,7 +178,16 @@ sealed class NostrResponse {
                             Unknown(jsonArray.toString())
                         }
                     }
-                    
+
+                    "AUTH" -> {
+                        if (jsonArray.size() >= 2) {
+                            val challenge = jsonArray[1].asString
+                            Auth(challenge)
+                        } else {
+                            Unknown(jsonArray.toString())
+                        }
+                    }
+
                     else -> Unknown(jsonArray.toString())
                 }
             } catch (e: Exception) {

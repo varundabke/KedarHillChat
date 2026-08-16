@@ -183,6 +183,10 @@ class BluetoothConnectionTracker(
     fun removeSubscribedDevice(device: BluetoothDevice) {
         subscribedDevices.remove(device)
     }
+
+    fun removeSubscribedDevice(deviceAddress: String) {
+        subscribedDevices.removeAll { it.address.equals(deviceAddress, ignoreCase = true) }
+    }
     
     /**
      * Check if device is already connected

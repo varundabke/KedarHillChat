@@ -222,30 +222,28 @@ class GeohashRepository(
     @Synchronized
     fun displayNameForNostrPubkeyUI(pubkeyHex: String): String {
         val lower = pubkeyHex.lowercase()
-        val suffix = pubkeyHex.takeLast(4)
-        val current = currentGeohash
-        val base: String = try {
-            if (current != null) {
-                val my = NostrIdentityBridge.deriveIdentity(current, application)
-                if (my.publicKeyHex.equals(lower, true)) {
-                    state.getNicknameValue() ?: "anon"
-                } else geoNicknames[lower] ?: "anon"
-            } else geoNicknames[lower] ?: "anon"
-        } catch (_: Exception) { geoNicknames[lower] ?: "anon" }
-        if (current == null) return base
-        return try {
-            val cutoff = Date(System.currentTimeMillis() - 5 * 60 * 1000)
-            val participants = geohashParticipants[current] ?: emptyMap()
-            var count = 0
-            for ((k, t) in participants) {
-                if (dataManager.isGeohashUserBlocked(k)) continue
-                if (t.before(cutoff)) continue
-                val name = if (k.equals(lower, true)) base else (geoNicknames[k.lowercase()] ?: "anon")
-                if (name.equals(base, true)) { count++; if (count > 1) break }
-            }
-            if (!participants.containsKey(lower)) count += 1
-            if (count > 1) "$base#$suffix" else base
-        } catch (_: Exception) { base }
+        val aliasNick = GeohashAliasRegistry.getNickname(lower)
+        if (!aliasNick.isNullOrBlank()) return aliasNick
+
+        val convKey = if (com.bitchat.android.services.ContactIdentityResolver.isMeshPeerId(lower)) lower else "nostr_${lower.take(16)}"
+        val convNick = GeohashAliasRegistry.getNickname(convKey)
+        if (!convNick.isNullOrBlank()) return convNick
+
+        val myMasterPubkey = try {
+            com.bitchat.android.nostr.NostrIdentityBridge.getCurrentNostrIdentity(application)?.publicKeyHex
+        } catch (_: Exception) { null }
+
+        if (myMasterPubkey != null && myMasterPubkey.equals(lower, true)) {
+            val myEmail = try {
+                com.bitchat.android.identity.IdentityManager(application).getSavedGoogleEmail()
+            } catch (_: Exception) { null }
+            return myEmail ?: state.getNicknameValue() ?: "anon"
+        }
+
+        val geoName = geoNicknames[lower]
+        if (!geoName.isNullOrBlank() && geoName != "anon") return geoName
+
+        return "anon"
     }
 
     /**

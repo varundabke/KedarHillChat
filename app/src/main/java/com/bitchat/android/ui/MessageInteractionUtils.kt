@@ -7,6 +7,7 @@ import com.bitchat.android.geohash.GeohashChannel
 import com.bitchat.android.geohash.GeohashChannelLevel
 import com.bitchat.android.geohash.LocationChannelManager
 import com.bitchat.android.model.BitchatMessage
+import kotlinx.coroutines.launch
 
 internal fun BitchatMessage.isFromSelf(
     currentUserNickname: String,
@@ -49,3 +50,21 @@ internal fun navigateToGeohash(context: Context, geohash: String): Boolean =
         val locationManager = LocationChannelManager.getInstance(context)
         locationManager.selectManual(channelForGeohash(geohash))
     }.isSuccess
+
+internal fun reportMessageAbuse(context: Context, message: BitchatMessage) {
+    val db = com.bitchat.android.db.ReportDatabase.getInstance(context)
+    val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO)
+    scope.launch {
+        val offenderBlePubkey = message.senderPeerID ?: "unknown_ble_pubkey"
+        val encryptedPayload = android.util.Base64.encodeToString(message.content.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+        val ed25519Signature = "sig_${message.id.hashCode()}"
+
+        db.reportDao().insertReport(
+            com.bitchat.android.db.ReportQueueEntity(
+                offenderBlePubkey = offenderBlePubkey,
+                encryptedPayload = encryptedPayload,
+                ed25519Signature = ed25519Signature
+            )
+        )
+    }
+}

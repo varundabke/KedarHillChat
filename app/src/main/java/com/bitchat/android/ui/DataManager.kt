@@ -33,8 +33,17 @@ class DataManager(private val context: Context) {
     // MARK: - Nickname Management
     
     fun loadNickname(): String {
+        val googleEmail = try {
+            com.bitchat.android.identity.IdentityManager(context).getSavedGoogleEmail()
+        } catch (_: Exception) { null }
+
+        if (!googleEmail.isNullOrBlank()) {
+            saveNickname(googleEmail)
+            return googleEmail
+        }
+
         val savedNickname = prefs.getString("nickname", null)
-        return if (savedNickname != null) {
+        return if (savedNickname != null && !savedNickname.startsWith("anon")) {
             savedNickname
         } else {
             val randomNickname = "anon${Random.nextInt(1000, 9999)}"
@@ -255,6 +264,21 @@ class DataManager(private val context: Context) {
         return _geohashBlockedUsers.contains(pubkeyHex)
     }
     
+    // MARK: - Mesh Discovery Mode
+
+    fun saveMeshDiscoveryMode(mode: com.bitchat.android.util.AppConstants.MeshDiscoveryMode) {
+        prefs.edit().putString("mesh_discovery_mode", mode.name).apply()
+    }
+
+    fun getMeshDiscoveryMode(): com.bitchat.android.util.AppConstants.MeshDiscoveryMode {
+        val saved = prefs.getString("mesh_discovery_mode", com.bitchat.android.util.AppConstants.MeshDiscoveryMode.KEDAR_ONLY.name)
+        return try {
+            com.bitchat.android.util.AppConstants.MeshDiscoveryMode.valueOf(saved ?: com.bitchat.android.util.AppConstants.MeshDiscoveryMode.KEDAR_ONLY.name)
+        } catch (_: Exception) {
+            com.bitchat.android.util.AppConstants.MeshDiscoveryMode.KEDAR_ONLY
+        }
+    }
+
     // MARK: - Emergency Clear
     
     fun clearAllData() {

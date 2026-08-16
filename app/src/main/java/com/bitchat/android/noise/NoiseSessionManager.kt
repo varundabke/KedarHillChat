@@ -96,8 +96,14 @@ class NoiseSessionManager(
      * Get existing session for a peer
      */
     fun getSession(peerID: String): NoiseSession? {
-        val session = sessions[peerID]
-        return session
+        sessions[peerID]?.let { return it }
+        if (peerID.length >= 8) {
+            val prefix = peerID.take(8).lowercase()
+            sessions.entries.firstOrNull { 
+                it.key.lowercase().startsWith(prefix) || prefix.startsWith(it.key.lowercase().take(8))
+            }?.let { return it.value }
+        }
+        return null
     }
     
     /**
@@ -134,10 +140,10 @@ class NoiseSessionManager(
                     }
                 }
                 existing.isHandshaking() -> {
-                    if (!isHandshakeStale(existing, now)) {
+                    if (!replaceEstablished && !isHandshakeStale(existing, now)) {
                         return null
                     }
-                    Log.d(TAG, "Restarting stale handshake with $peerID")
+                    Log.d(TAG, "Restarting handshake with $peerID")
                     removeSession(peerID)
                 }
                 else -> {

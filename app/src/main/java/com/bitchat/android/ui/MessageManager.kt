@@ -302,6 +302,28 @@ class MessageManager(private val state: ChatState) {
         }
     }
 
+    fun updateMessageTransport(messageID: String, isNostr: Boolean) {
+        val updatedPrivateChats = state.getPrivateChatsValue().toMutableMap()
+        var updated = false
+        
+        updatedPrivateChats.forEach { (peerID, messages) ->
+            val updatedMessages = messages.toMutableList()
+            val messageIndex = updatedMessages.indexOfFirst { it.id == messageID }
+            if (messageIndex >= 0) {
+                if (updatedMessages[messageIndex].isRelay != isNostr) {
+                    updatedMessages[messageIndex] = updatedMessages[messageIndex].copy(isRelay = isNostr)
+                    updatedPrivateChats[peerID] = updatedMessages
+                    updated = true
+                }
+            }
+        }
+        
+        if (updated) {
+            state.setPrivateChats(updatedPrivateChats)
+            try { com.bitchat.android.services.AppStateStore.updatePrivateMessageTransport(messageID, isNostr) } catch (_: Exception) { }
+        }
+    }
+
     fun updateMessageDeliveryStatus(messageID: String, status: DeliveryStatus) {
         // Update in private chats
         val updatedPrivateChats = state.getPrivateChatsValue().toMutableMap()

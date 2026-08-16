@@ -244,22 +244,22 @@ class BluetoothPacketBroadcaster(
         val route = packet.route
         val routeInfo = if (!route.isNullOrEmpty()) "routed: ${route.size} hops" else null
 
-        // Prefer server-side subscriptions
-        val serverTarget = connectionTracker.getSubscribedDevices()
-            .firstOrNull { connectionTracker.addressPeerMap[it.address] == targetPeerID }
-        if (serverTarget != null) {
-            if (notifyDevice(serverTarget, data, gattServer, characteristic)) {
-                logPacketRelay(typeName, senderPeerID, senderNick, incomingPeer, incomingAddr, targetPeerID, serverTarget.address, packet.ttl, packet.version, routeInfo)
-                return true
-            }
-        }
-
-        // Then client connections
+        // Prefer client connection write first on Android (doesn't require CCCD handshake)
         val clientTarget = connectionTracker.getConnectedDevices().values
             .firstOrNull { connectionTracker.addressPeerMap[it.device.address] == targetPeerID }
         if (clientTarget != null) {
             if (writeToDeviceConn(clientTarget, data)) {
                 logPacketRelay(typeName, senderPeerID, senderNick, incomingPeer, incomingAddr, targetPeerID, clientTarget.device.address, packet.ttl, packet.version, routeInfo)
+                return true
+            }
+        }
+
+        // Then server-side subscriptions
+        val serverTarget = connectionTracker.getSubscribedDevices()
+            .firstOrNull { connectionTracker.addressPeerMap[it.address] == targetPeerID }
+        if (serverTarget != null) {
+            if (notifyDevice(serverTarget, data, gattServer, characteristic)) {
+                logPacketRelay(typeName, senderPeerID, senderNick, incomingPeer, incomingAddr, targetPeerID, serverTarget.address, packet.ttl, packet.version, routeInfo)
                 return true
             }
         }
@@ -397,31 +397,31 @@ class BluetoothPacketBroadcaster(
         if (packet.recipientID != SpecialRecipients.BROADCAST) {
             val recipientID = packet.recipientID?.toHexString() ?: ""
 
-            // Try to find the recipient in server connections (subscribedDevices)
-            val targetDevice = connectionTracker.getSubscribedDevices()
-                .firstOrNull { connectionTracker.addressPeerMap[it.address] == recipientID }
-            
-            // If found, send directly
-            if (targetDevice != null) {
-                if (notifyDevice(targetDevice, data, gattServer, characteristic)) {
-                    val toPeer = connectionTracker.addressPeerMap[targetDevice.address]
-                    logPacketRelay(typeName, senderPeerID, senderNick, incomingPeer, incomingAddr, toPeer, targetDevice.address, packet.ttl, packet.version, routeInfo)
-                    return true
-                }
-            }
+            var sentDirect = false
 
-            // Try to find the recipient in client connections (connectedDevices)
+            // Try client connections FIRST (reliable on Android)
             val targetDeviceConn = connectionTracker.getConnectedDevices().values
                 .firstOrNull { connectionTracker.addressPeerMap[it.device.address] == recipientID }
-            
-            // If found, send directly
             if (targetDeviceConn != null) {
                 if (writeToDeviceConn(targetDeviceConn, data)) {
                     val toPeer = connectionTracker.addressPeerMap[targetDeviceConn.device.address]
                     logPacketRelay(typeName, senderPeerID, senderNick, incomingPeer, incomingAddr, toPeer, targetDeviceConn.device.address, packet.ttl, packet.version, routeInfo)
-                    return true
+                    sentDirect = true
                 }
             }
+
+            // Also try server connections (subscribedDevices)
+            val targetDevice = connectionTracker.getSubscribedDevices()
+                .firstOrNull { connectionTracker.addressPeerMap[it.address] == recipientID }
+            if (targetDevice != null) {
+                if (notifyDevice(targetDevice, data, gattServer, characteristic)) {
+                    val toPeer = connectionTracker.addressPeerMap[targetDevice.address]
+                    logPacketRelay(typeName, senderPeerID, senderNick, incomingPeer, incomingAddr, toPeer, targetDevice.address, packet.ttl, packet.version, routeInfo)
+                    sentDirect = true
+                }
+            }
+
+            if (sentDirect) return true
         }
 
         // Else, continue with broadcasting to all devices
@@ -628,6 +628,9 @@ class BluetoothPacketBroadcaster(
             } else {
                 if (status != BluetoothGatt.GATT_SUCCESS) {
                     Log.w(TAG, "BLE ${key.direction} failed with status $status after retries")
+                    if (key.direction == SendDirection.SERVER_NOTIFICATION && (status == 135 || status == 0x87)) {
+                        connectionTracker.removeSubscribedDevice(key.deviceAddress)
+                    }
                 }
                 state.pending.removeFirst()
                 state.pendingBytes -= head.data.size

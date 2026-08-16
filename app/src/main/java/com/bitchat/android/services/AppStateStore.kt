@@ -453,6 +453,28 @@ object AppStateStore {
         }
     }
 
+    fun updatePrivateMessageTransport(messageID: String, isNostr: Boolean) {
+        synchronized(this) {
+            if (privateConversationWritesSuspended) return
+            val map = _privateMessages.value.toMutableMap()
+            var changed = false
+            map.keys.toList().forEach { peer ->
+                val list = map[peer]?.toMutableList() ?: mutableListOf()
+                val idx = list.indexOfFirst { it.id == messageID }
+                if (idx >= 0) {
+                    if (list[idx].isRelay != isNostr) {
+                        list[idx] = list[idx].copy(isRelay = isNostr)
+                        map[peer] = list
+                        changed = true
+                    }
+                }
+            }
+            if (changed) {
+                _privateMessages.value = map
+            }
+        }
+    }
+
     fun unifyPrivateChatsIntoPeer(targetPeerID: String, keysToMerge: List<String>) {
         if (keysToMerge.isEmpty()) return
         synchronized(this) {

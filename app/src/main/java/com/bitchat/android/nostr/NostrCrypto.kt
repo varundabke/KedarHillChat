@@ -176,11 +176,21 @@ object NostrCrypto {
 
     private fun recoverPublicKeyPointWithParity(xOnlyBytes: ByteArray, preferOddY: Boolean): ECPoint {
         require(xOnlyBytes.size == 32) { "X-only public key must be 32 bytes" }
-        val prefix: Byte = if (preferOddY) 0x03 else 0x02
-        val compressedBytes = ByteArray(33)
-        compressedBytes[0] = prefix
-        System.arraycopy(xOnlyBytes, 0, compressedBytes, 1, 32)
-        return secp256k1Curve.curve.decodePoint(compressedBytes)
+        val primaryPrefix: Byte = if (preferOddY) 0x03 else 0x02
+        val fallbackPrefix: Byte = if (preferOddY) 0x02 else 0x03
+        return try {
+            val bytes = ByteArray(33).apply {
+                this[0] = primaryPrefix
+                System.arraycopy(xOnlyBytes, 0, this, 1, 32)
+            }
+            secp256k1Curve.curve.decodePoint(bytes)
+        } catch (_: Exception) {
+            val bytes = ByteArray(33).apply {
+                this[0] = fallbackPrefix
+                System.arraycopy(xOnlyBytes, 0, this, 1, 32)
+            }
+            secp256k1Curve.curve.decodePoint(bytes)
+        }
     }
     
     /**

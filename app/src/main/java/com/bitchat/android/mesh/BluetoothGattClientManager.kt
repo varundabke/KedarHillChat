@@ -40,10 +40,12 @@ class BluetoothGattClientManager(
     }
     
     // Core Bluetooth components
-    private val bluetoothManager: BluetoothManager = 
-        context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
-    private val bluetoothAdapter: BluetoothAdapter? = bluetoothManager.adapter
-    private val bleScanner: BluetoothLeScanner? = bluetoothAdapter?.bluetoothLeScanner
+    private val bluetoothManager: BluetoothManager?
+        get() = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+    private val bluetoothAdapter: BluetoothAdapter?
+        get() = bluetoothManager?.adapter
+    private val bleScanner: BluetoothLeScanner?
+        get() = bluetoothAdapter?.bluetoothLeScanner
 
     private fun isBleTransportEnabled(): Boolean {
         return try {
@@ -185,87 +187,80 @@ class BluetoothGattClientManager(
     private fun startScanning() {
         // Respect debug setting
         val enabled = isClientRoleEnabled()
-        if (!permissionManager.hasBluetoothPermissions() || bleScanner == null || !isActive || !enabled) return
+        val scanner = bleScanner
+        if (!permissionManager.hasBluetoothPermissions() || scanner == null || !isActive || !enabled) return
         
         // Rate limit scan starts to prevent "scanning too frequently" errors
         val currentTime = System.currentTimeMillis()
-        if (isCurrentlyScanning) {
-            return
-        }
-
-        val timeSinceLastStart = currentTime - lastScanStartTime
-        if (timeSinceLastStart < scanRateLimit) {
-            val remainingWait = scanRateLimit - timeSinceLastStart
-            Log.d(TAG, "Scan rate limited: waiting ${remainingWait}ms before starting scan")
-            
-            // Schedule delayed scan start
-            connectionScope.launch {
-                delay(remainingWait)
-                if (isActive && !isCurrentlyScanning && isClientRoleEnabled()) {
-                    startScanning()
-                }
-            }
+        if (currentTime - lastScanStartTime < scanRateLimit) {
+            Log.w(TAG, "Scan start throttled (too frequent)")
             return
         }
         
-        val scanFilter = ScanFilter.Builder()
-            .setServiceUuid(ParcelUuid(AppConstants.Mesh.Gatt.SERVICE_UUID))
-            .build()
+        // Setup scan callback if needed
+        if (scanCallback == null) {
+            scanCallback = object : ScanCallback() {
+                override fun onScanResult(callbackType: Int, result: ScanResult?) {
+                    result?.let { handleScanResult(it) }
+                }
+
+                override fun onBatchScanResults(results: MutableList<ScanResult>?) {
+                    results?.forEach { handleScanResult(it) }
+                }
+
+                override fun onScanFailed(errorCode: Int) {
+                    isCurrentlyScanning = false
+                    lastScanStopTime = System.currentTimeMillis()
+
+                    when (errorCode) {
+                        1 -> {
+                            // Already started: the stack thinks a scan is running. Re-arm from a clean
+                            // state so we don't stay wedged (stop then restart with backoff).
+                            stopScanning()
+                            scheduleScanRestart("already-started", SCAN_RETRY_BASE_MS)
+                        }
+                        2 -> {
+                            // App registration failed: common transient stack fault. Previously had NO
+                            // retry, which left discovery dead until a manual BLE toggle.
+                            scheduleScanRestart("registration-failed", SCAN_RETRY_BASE_MS)
+                        }
+                        3 -> {
+                            scheduleScanRestart("internal-error", SCAN_RETRY_BASE_MS)
+                        }
+                        4 -> Unit // permanent: don't retry
+                        5 -> {
+                            // Out of hardware resources: back off longer so other scanners/connections
+                            // can free up before we try again.
+                            scheduleScanRestart("out-of-resources", SCAN_RETRY_BASE_MS * 3)
+                        }
+                        6 -> {
+                            scheduleScanRestart("too-frequently", 10_000L)
+                        }
+                        else -> {
+                            scheduleScanRestart("unknown-$errorCode", SCAN_RETRY_BASE_MS)
+                        }
+                    }
+                }
+            }
+        }
         
-        val scanFilters = listOf(scanFilter)
-
-        scanCallback = object : ScanCallback() {
-            override fun onScanResult(callbackType: Int, result: ScanResult) {
-                handleScanResult(result)
-            }
-
-            override fun onBatchScanResults(results: MutableList<ScanResult>) {
-                results.forEach { result ->
-                    handleScanResult(result)
-                }
-            }
-
-            override fun onScanFailed(errorCode: Int) {
-                isCurrentlyScanning = false
-                lastScanStopTime = System.currentTimeMillis()
-
-                when (errorCode) {
-                    1 -> {
-                        // Already started: the stack thinks a scan is running. Re-arm from a clean
-                        // state so we don't stay wedged (stop then restart with backoff).
-                        stopScanning()
-                        scheduleScanRestart("already-started", SCAN_RETRY_BASE_MS)
-                    }
-                    2 -> {
-                        // App registration failed: common transient stack fault. Previously had NO
-                        // retry, which left discovery dead until a manual BLE toggle.
-                        scheduleScanRestart("registration-failed", SCAN_RETRY_BASE_MS)
-                    }
-                    3 -> {
-                        scheduleScanRestart("internal-error", SCAN_RETRY_BASE_MS)
-                    }
-                    4 -> Unit // permanent: don't retry
-                    5 -> {
-                        // Out of hardware resources: back off longer so other scanners/connections
-                        // can free up before we try again.
-                        scheduleScanRestart("out-of-resources", SCAN_RETRY_BASE_MS * 3)
-                    }
-                    6 -> {
-                        scheduleScanRestart("too-frequently", 10_000L)
-                    }
-                    else -> {
-                        scheduleScanRestart("unknown-$errorCode", SCAN_RETRY_BASE_MS)
-                    }
-                }
-                Log.e(TAG, "Scan failed: $errorCode")
-            }
+        val modeStr = context.getSharedPreferences("bitchat_prefs", android.content.Context.MODE_PRIVATE)
+            .getString("mesh_discovery_mode", AppConstants.MeshDiscoveryMode.KEDAR_ONLY.name)
+        val mode = try {
+            AppConstants.MeshDiscoveryMode.valueOf(modeStr ?: AppConstants.MeshDiscoveryMode.KEDAR_ONLY.name)
+        } catch (_: Exception) {
+            AppConstants.MeshDiscoveryMode.KEDAR_ONLY
+        }
+        val activeUuids = AppConstants.Mesh.Gatt.getActiveScanUuids(mode)
+        val scanFilters = activeUuids.map { uuid ->
+            ScanFilter.Builder().setServiceUuid(ParcelUuid(uuid)).build()
         }
         
         try {
             lastScanStartTime = currentTime
             isCurrentlyScanning = true
             
-            bleScanner.startScan(scanFilters, powerManager.getScanSettings(), scanCallback)
+            scanner.startScan(scanFilters, powerManager.getScanSettings(), scanCallback)
             Log.i(TAG, "BLE scan started")
         } catch (e: Exception) {
             Log.e(TAG, "Exception starting scan: ${e.message}")
@@ -278,12 +273,13 @@ class BluetoothGattClientManager(
      */
     @Suppress("DEPRECATION")
     private fun stopScanning() {
-        if (!permissionManager.hasBluetoothPermissions() || bleScanner == null) return
+        val scanner = bleScanner
+        if (!permissionManager.hasBluetoothPermissions() || scanner == null) return
         
         if (isCurrentlyScanning) {
             try {
                 scanCallback?.let {
-                    bleScanner.stopScan(it)
+                    scanner.stopScan(it)
                     Log.i(TAG, "BLE scan stopped")
                 }
             } catch (e: Exception) {
@@ -373,10 +369,18 @@ class BluetoothGattClientManager(
         val rssi = result.rssi
         val deviceAddress = device.address
         val scanRecord = result.scanRecord
+        val modeStr = context.getSharedPreferences("bitchat_prefs", android.content.Context.MODE_PRIVATE)
+            .getString("mesh_discovery_mode", AppConstants.MeshDiscoveryMode.KEDAR_ONLY.name)
+        val mode = try {
+            AppConstants.MeshDiscoveryMode.valueOf(modeStr ?: AppConstants.MeshDiscoveryMode.KEDAR_ONLY.name)
+        } catch (_: Exception) {
+            AppConstants.MeshDiscoveryMode.KEDAR_ONLY
+        }
+        val activeUuids = AppConstants.Mesh.Gatt.getActiveScanUuids(mode)
         
-        // CRITICAL: Only process devices that have our service UUID
-        val hasOurService = scanRecord?.serviceUuids?.any { it.uuid == AppConstants.Mesh.Gatt.SERVICE_UUID } == true
-        if (!hasOurService) {
+        // CRITICAL: Only process devices that have one of our active service UUIDs
+        val matchingUuid = scanRecord?.serviceUuids?.map { it.uuid }?.firstOrNull { activeUuids.contains(it) }
+        if (matchingUuid == null) {
             return
         }
 
@@ -385,7 +389,7 @@ class BluetoothGattClientManager(
         scanRetryCount = 0
 
         // Try to extract peerID from Service Data (if available) for stable identity
-        val serviceData = scanRecord?.getServiceData(ParcelUuid(AppConstants.Mesh.Gatt.SERVICE_UUID))
+        val serviceData = scanRecord?.getServiceData(ParcelUuid(matchingUuid))
         val peerID = if (serviceData != null && serviceData.size >= 8) {
             serviceData.joinToString("") { "%02x".format(it) }
         } else {
@@ -472,7 +476,20 @@ class BluetoothGattClientManager(
                     // Request a larger MTU. Must be done before any data transfer.
                     connectionScope.launch {
                         delay(200) // A small delay can improve reliability of MTU request.
-                        gatt.requestMtu(517)
+                        val requested = try { gatt.requestMtu(517) } catch (_: Exception) { false }
+                        if (!requested) {
+                            Log.w(TAG, "requestMtu returned false for $deviceAddress; proceeding to discoverServices directly")
+                            val deviceConn = BluetoothConnectionTracker.DeviceConnection(
+                                device = gatt.device,
+                                gatt = gatt,
+                                rssi = rssi,
+                                isClient = true,
+                                peerID = peerID,
+                                linkID = linkID
+                            )
+                            connectionTracker.addDeviceConnection(deviceAddress, deviceConn)
+                            gatt.discoverServices()
+                        }
                     }
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                     if (status != BluetoothGatt.GATT_SUCCESS) {
@@ -500,31 +517,24 @@ class BluetoothGattClientManager(
             
             override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
                 val deviceAddress = gatt.device.address
-
-                if (status == BluetoothGatt.GATT_SUCCESS) {
-                    // Now that MTU is set, connection is fully ready.
-                    val deviceConn = BluetoothConnectionTracker.DeviceConnection(
-                        device = gatt.device,
-                        gatt = gatt,
-                        rssi = rssi,
-                        isClient = true,
-                        peerID = peerID, // Store the peerID discovered during scan
-                        linkID = linkID
-                    )
-                    connectionTracker.addDeviceConnection(deviceAddress, deviceConn)
-                    
-                    // Start service discovery only AFTER MTU is set.
-                    gatt.discoverServices()
-                } else {
-                    Log.w(TAG, "MTU negotiation failed for $deviceAddress with status: $status. Disconnecting.")
-                    //connectionTracker.removePendingConnection(deviceAddress)
-                    gatt.disconnect()
-                }
+                Log.i(TAG, "onMtuChanged for $deviceAddress mtu=$mtu status=$status")
+                val deviceConn = BluetoothConnectionTracker.DeviceConnection(
+                    device = gatt.device,
+                    gatt = gatt,
+                    rssi = rssi,
+                    isClient = true,
+                    peerID = peerID, // Store the peerID discovered during scan
+                    linkID = linkID
+                )
+                connectionTracker.addDeviceConnection(deviceAddress, deviceConn)
+                gatt.discoverServices()
             }
 
             override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {                
                 if (status == BluetoothGatt.GATT_SUCCESS) {
-                    val service = gatt.getService(AppConstants.Mesh.Gatt.SERVICE_UUID)
+                    val service = gatt.getService(AppConstants.Mesh.Gatt.KEDAR_SERVICE_UUID)
+                        ?: gatt.getService(AppConstants.Mesh.Gatt.BITCHAT_SERVICE_UUID)
+                        ?: gatt.getService(AppConstants.Mesh.Gatt.SERVICE_UUID)
                     if (service != null) {
                         val characteristic = service.getCharacteristic(AppConstants.Mesh.Gatt.CHARACTERISTIC_UUID)
                         if (characteristic != null) {
@@ -565,8 +575,20 @@ class BluetoothGattClientManager(
                 }
             }
             
+            @Deprecated("Deprecated in Java")
             override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
-                val value = characteristic.value
+                handleCharacteristicReceived(gatt, characteristic.value)
+            }
+
+            override fun onCharacteristicChanged(
+                gatt: BluetoothGatt,
+                characteristic: BluetoothGattCharacteristic,
+                value: ByteArray
+            ) {
+                handleCharacteristicReceived(gatt, value)
+            }
+
+            private fun handleCharacteristicReceived(gatt: BluetoothGatt, value: ByteArray) {
                 val packet = BitchatPacket.fromBinaryData(value)
                 if (packet != null) {
                     val peerID = packet.senderID.take(8).toByteArray().joinToString("") { "%02x".format(it) }

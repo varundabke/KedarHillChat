@@ -36,7 +36,8 @@ class MediaSendingManager(
     private val channelManager: ChannelManager,
     private val scope: CoroutineScope,
     private val mediaWorkDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val getMeshService: () -> MeshService
+    private val getMeshService: () -> MeshService,
+    private val context: android.content.Context? = null
 ) {
     // Helper to get current mesh service (may change after panic clear)
     private val meshService: MeshService
@@ -310,6 +311,46 @@ class MediaSendingManager(
                 return
             }
 
+        val isConnectedMesh = recipient.meshPeerID.isNotEmpty() && meshService.getPeerInfo(recipient.meshPeerID)?.isConnected == true
+        if (!isConnectedMesh) {
+            val nostrTarget = com.bitchat.android.nostr.GeohashAliasRegistry.get(toPeerID) ?: toPeerID
+            val nostrPubkey = com.bitchat.android.services.ContactIdentityResolver.nostrPubkeyHex(nostrTarget)
+                ?: nostrTarget.takeIf { it.length == 64 }
+            val ctx = context
+            if (nostrPubkey != null && ctx != null) {
+                Log.d(TAG, "Routing private media via Nostr to $nostrPubkey")
+                val base64Payload = android.util.Base64.encodeToString(payload, android.util.Base64.NO_WRAP)
+                val nostrTransport = com.bitchat.android.nostr.NostrTransport.getInstance(ctx)
+                val msgID = UUID.randomUUID().toString().uppercase()
+                nostrTransport.sendPrivateMessage(
+                    content = "[media:${messageType.name}] $base64Payload",
+                    to = nostrPubkey,
+                    recipientNickname = state.getNicknameValue() ?: "Trekker",
+                    messageID = msgID
+                )
+                val localMsg = BitchatMessage(
+                    id = msgID,
+                    sender = state.getNicknameValue() ?: "You",
+                    content = filePath,
+                    type = messageType,
+                    timestamp = Date(),
+                    isPrivate = true,
+                    isRelay = true,
+                    recipientNickname = state.getNicknameValue(),
+                    senderPeerID = toPeerID,
+                    deliveryStatus = com.bitchat.android.model.DeliveryStatus.Sent
+                )
+                messageManager.addPrivateMessageDurably(toPeerID, localMsg, forceRead = true)
+                return
+            } else {
+                addPrivateMediaSystemMessage(
+                    toPeerID,
+                    "Private media was not sent because this conversation has no active mesh route."
+                )
+                return
+            }
+        }
+
         val pending = PendingAutomaticPrivateMedia(
             requestId = UUID.randomUUID().toString(),
             conversationID = recipient.conversationID,
@@ -497,7 +538,31 @@ class MediaSendingManager(
                 }
             }
 
-            PrivateMediaPreparation.NeedsHandshake -> {
+            PrivateMediaPreparation.NeedsHandshake,
+            PrivateMediaPreparation.AwaitingPeerState -> {
+                val nostrTarget = com.bitchat.android.nostr.GeohashAliasRegistry.get(pending.conversationID)
+                    ?: com.bitchat.android.nostr.GeohashAliasRegistry.get(pending.recipientMeshPeerID)
+                    ?: pending.conversationID
+                val nostrPubkey = com.bitchat.android.services.ContactIdentityResolver.nostrPubkeyHex(nostrTarget)
+                    ?: nostrTarget.takeIf { it.length == 64 }
+                val ctx = context
+                if (nostrPubkey != null && ctx != null) {
+                    Log.d(TAG, "Routing private media via Nostr fallback to $nostrPubkey")
+                    val payload = pending.filePacket.encode()
+                    if (payload != null) {
+                        val base64Payload = android.util.Base64.encodeToString(payload, android.util.Base64.NO_WRAP)
+                        val nostrTransport = com.bitchat.android.nostr.NostrTransport.getInstance(ctx)
+                        val msgID = UUID.randomUUID().toString().uppercase()
+                        nostrTransport.sendPrivateMessage(
+                            content = "[media:${pending.messageType.name}] $base64Payload",
+                            to = nostrPubkey,
+                            recipientNickname = state.getNicknameValue() ?: "Trekker",
+                            messageID = msgID
+                        )
+                        clearAutomaticPending(pending.requestId)
+                        return
+                    }
+                }
                 ensureAutomaticPendingTimeout(pending)
                 Log.d(TAG, "Private media needs a Noise handshake; retaining first-send intent")
                 try {
@@ -505,11 +570,6 @@ class MediaSendingManager(
                 } catch (e: Exception) {
                     Log.w(TAG, "Could not initiate private-media Noise handshake: ${e.message}")
                 }
-            }
-
-            PrivateMediaPreparation.AwaitingPeerState -> {
-                ensureAutomaticPendingTimeout(pending)
-                Log.d(TAG, "Private media is waiting for authenticated peer state; first-send intent retained")
             }
 
             is PrivateMediaPreparation.Rejected -> {

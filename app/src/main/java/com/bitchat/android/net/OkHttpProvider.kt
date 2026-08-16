@@ -57,12 +57,17 @@ object OkHttpProvider {
     fun webSocketClient(): OkHttpClient {
         wsClientRef.get()?.let { return it }
         return synchronized(clientLock) {
-            wsClientRef.get() ?: baseBuilderForCurrentProxy().first
-                .connectTimeout(10, TimeUnit.SECONDS)
-                .readTimeout(0, TimeUnit.SECONDS)
-                .writeTimeout(10, TimeUnit.SECONDS)
-                .build()
-                .also(wsClientRef::set)
+            wsClientRef.get() ?: run {
+                val (builder, route) = baseBuilderForCurrentProxy()
+                val connectTimeoutSec = if (route == Route.TOR) 30L else 15L
+                builder
+                    .connectTimeout(connectTimeoutSec, TimeUnit.SECONDS)
+                    .readTimeout(0, TimeUnit.SECONDS)
+                    .writeTimeout(connectTimeoutSec, TimeUnit.SECONDS)
+                    .pingInterval(20, TimeUnit.SECONDS)
+                    .build()
+                    .also(wsClientRef::set)
+            }
         }
     }
 
@@ -70,9 +75,7 @@ object OkHttpProvider {
         val builder = OkHttpClient.Builder()
         val torProvider = ArtiTorManager.getInstance()
         val socks: InetSocketAddress? = torProvider.currentSocksAddress()
-        // If a SOCKS address is defined, always use it. TorProvider sets this as soon as Tor mode is ON,
-        // even before bootstrap, to prevent any direct connections from occurring.
-        if (socks != null) {
+        if (socks != null && torProvider.statusFlow.value.running) {
             val proxy = Proxy(Proxy.Type.SOCKS, socks)
             builder.proxy(proxy)
         }

@@ -755,9 +755,14 @@ fun PeopleSection(
         )
         
         // Build a map of base name counts across all people shown in the list (connected + offline + nostr)
-        // Helper to compute display name used for a given key
         fun computeDisplayNameForPeerId(key: String): String {
-            return if (key == nickname) "You" else (peerNicknames[key] ?: (privateChats[key]?.lastOrNull()?.sender ?: key.take(12)))
+            if (key == nickname) return "You"
+            val aliasNick = com.bitchat.android.nostr.GeohashAliasRegistry.getNickname(key)
+                ?: (com.bitchat.android.nostr.GeohashAliasRegistry.get(key)?.let { com.bitchat.android.nostr.GeohashAliasRegistry.getNickname(it) })
+            if (!aliasNick.isNullOrBlank() && aliasNick != "anon" && !aliasNick.startsWith("anon#")) {
+                return aliasNick
+            }
+            return peerNicknames[key] ?: (privateChats[key]?.lastOrNull()?.sender?.takeIf { it != "anon" && !it.startsWith("anon#") } ?: key.take(12))
         }
 
         val baseNameCounts = mutableMapOf<String, Int>()
@@ -820,7 +825,7 @@ fun PeopleSection(
                 if (noiseHex != null) privateChats[noiseHex]?.count { msg -> msg.sender != nickname && nostrUnread } ?: 0 else 0
             )
 
-            val displayName = if (peerID == nickname) "You" else (peerNicknames[peerID] ?: (privateChats[peerID]?.lastOrNull()?.sender ?: peerID.take(12)))
+            val displayName = computeDisplayNameForPeerId(peerID)
             val (bName, _) = splitSuffix(displayName)
             val showHash = (baseNameCounts[bName] ?: 0) > 1
 
@@ -1715,23 +1720,43 @@ fun PrivateChatSheet(
         !isConnected && favoriteRelationship?.isMutual == true && favoriteRelationship.peerNostrPublicKey != null
 
     // Compute display name and title text reactively
-    val displayName = remember(peerID, peerNicknames, favoriteRelationship) {
-        peerNicknames[peerID]
-            ?: activeMeshPeerID?.let { peerNicknames[it] }
-            ?: contactResolution.displayName
-            ?: favoriteRelationship?.peerNickname?.takeIf { it.isNotBlank() && !it.equals("Unknown", ignoreCase = true) }
-            ?: viewModel.resolvePeerDisplayNameForFingerprint(peerID)
-    }
-    val titleText = remember(peerID, peerNicknames, favoriteRelationship) {
-        if (isNostrPeer) {
-            val gh = GeohashConversationRegistry.get(peerID) ?: "geohash"
-            val fullPubkey = GeohashAliasRegistry.get(peerID) ?: ""
-            val name = if (fullPubkey.isNotEmpty()) {
-                viewModel.geohashViewModel.displayNameForGeohashConversation(fullPubkey, gh)
-            } else {
-                peerNicknames[peerID] ?: "Unknown"
+    val displayName = remember(peerID, peerNicknames, favoriteRelationship, contactResolution) {
+        val cleanId = peerID.removePrefix("contact_").removePrefix("nostr_").removePrefix("nostr:")
+        val aliasNick = com.bitchat.android.nostr.GeohashAliasRegistry.getNickname(peerID)
+            ?: com.bitchat.android.nostr.GeohashAliasRegistry.getNickname(cleanId)
+            ?: (com.bitchat.android.nostr.GeohashAliasRegistry.get(peerID)?.let { com.bitchat.android.nostr.GeohashAliasRegistry.getNickname(it) })
+            ?: (com.bitchat.android.nostr.GeohashAliasRegistry.get(cleanId)?.let { com.bitchat.android.nostr.GeohashAliasRegistry.getNickname(it) })
+        val favoriteEmail = favoriteRelationship?.peerNickname?.takeIf {
+            it.isNotBlank() && !it.equals("Unknown", ignoreCase = true) && !it.startsWith("anon#")
+        }
+
+        when {
+            !aliasNick.isNullOrBlank() && aliasNick.contains("@") -> aliasNick
+            favoriteEmail != null && favoriteEmail.contains("@") -> favoriteEmail
+            contactResolution.displayName?.contains("@") == true -> contactResolution.displayName!!
+            !aliasNick.isNullOrBlank() && aliasNick != "anon" && !aliasNick.startsWith("anon#") -> aliasNick
+            favoriteEmail != null -> favoriteEmail
+            contactResolution.displayName != null && !contactResolution.displayName!!.startsWith("anon#") -> contactResolution.displayName!!
+            else -> {
+                peerNicknames[peerID]
+                    ?: activeMeshPeerID?.let { peerNicknames[it] }
+                    ?: contactResolution.displayName
+                    ?: viewModel.resolvePeerDisplayNameForFingerprint(peerID)
             }
-            "#$gh/@$name"
+        }
+    }
+    val titleText = remember(peerID, peerNicknames, favoriteRelationship, displayName) {
+        if (displayName.contains("@")) {
+            displayName
+        } else if (isNostrPeer) {
+            val gh = com.bitchat.android.nostr.GeohashConversationRegistry.get(peerID)
+            val fullPubkey = com.bitchat.android.nostr.GeohashAliasRegistry.get(peerID) ?: ""
+            if (gh != null && fullPubkey.isNotEmpty()) {
+                val name = viewModel.geohashViewModel.displayNameForGeohashConversation(fullPubkey, gh)
+                "#$gh/@$name"
+            } else {
+                displayName
+            }
         } else {
             displayName
         }

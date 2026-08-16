@@ -138,6 +138,8 @@ fun MediaBubbleShell(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.align(Alignment.End),
                 ) {
+                    com.bitchat.android.ui.MessageTransportIcon(message = message)
+                    Spacer(Modifier.width(3.dp))
                     Text(
                         text = formatTextMessageMetadata(message, timeFormatter),
                         fontFamily = BitchatFontFamily,

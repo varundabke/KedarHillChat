@@ -27,7 +27,7 @@ android {
     buildToolsVersion = libs.versions.buildTools.get()
 
     defaultConfig {
-        applicationId = "com.bitchat.droid"
+        applicationId = "com.suntech.kedarhillchat"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
         versionCode = 38
@@ -119,7 +119,7 @@ composeCompiler {
 }
 
 kotlin {
-    jvmToolchain(21)
+    jvmToolchain(22)
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_11)
     }
@@ -186,6 +186,15 @@ dependencies {
 
     // Security preferences
     implementation(libs.androidx.security.crypto)
+
+    // Room DB
+    implementation(libs.androidx.room.runtime)
+    implementation(libs.androidx.room.ktx)
+
+    // Credentials & Google ID
+    implementation(libs.androidx.credentials)
+    implementation(libs.androidx.credentials.play.services)
+    implementation(libs.googleid)
     
     // EXIF orientation handling for images
     implementation(libs.androidx.exifinterface)

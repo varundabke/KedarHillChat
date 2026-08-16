@@ -5,7 +5,7 @@
     <string name="cashu_copy_token">Copy token</string>
     <string name="cashu_redeem_wallet">Redeem in wallet</string>
     <string name="cashu_redeem_web">Redeem on web</string>
-    <string name="app_name">bitchat</string>
+    <string name="app_name">Kedar Hill Chat</string>
     <string name="permission_bluetooth_rationale">Bluetooth permission is required for peer-to-peer messaging without internet.</string>
     <string name="permission_location_rationale">Location permission is required to discover nearby devices via Bluetooth.</string>
     <string name="permission_notification_rationale">Notification permission is required to alert you of new messages.</string>
@@ -30,12 +30,12 @@
     <string name="battery_optimization_not_required">Battery Optimization Not Required</string>
     <string name="battery_optimization_checking">Checking Battery Optimization</string>
     <string name="battery_optimization_why_disable">Why disable battery optimization?</string>
-    <string name="battery_optimization_explanation">bitchat runs in the background to maintain mesh network connections with nearby devices. Battery optimization can interrupt these connections, causing messages to be delayed or missed.\n\nDisabling battery optimization ensures reliable peer-to-peer messaging.</string>
+    <string name="battery_optimization_explanation">Kedar Hill Chat runs in the background to maintain mesh network connections with nearby devices. Battery optimization can interrupt these connections, causing messages to be delayed or missed.\n\nDisabling battery optimization ensures reliable peer-to-peer messaging.</string>
     <string name="battery_optimization_disable_button">Disable Battery Optimization</string>
-    <string name="battery_optimization_note">Note: You can change this setting later in Android Settings > Apps > bitchat > Battery</string>
-    <string name="battery_optimization_not_supported_explanation">Your device doesn\'t require battery optimization settings. bitchat will run normally.</string>
-    <string name="battery_optimization_not_supported_message">Your device doesn\'t require battery optimization settings. bitchat will run normally.</string>
-    <string name="battery_optimization_success_message">bitchat can run reliably in the background</string>
+    <string name="battery_optimization_note">Note: You can change this setting later in Android Settings > Apps > Kedar Hill Chat > Battery</string>
+    <string name="battery_optimization_not_supported_explanation">Your device doesn\'t require battery optimization settings. Kedar Hill Chat will run normally.</string>
+    <string name="battery_optimization_not_supported_message">Your device doesn\'t require battery optimization settings. Kedar Hill Chat will run normally.</string>
+    <string name="battery_optimization_success_message">Kedar Hill Chat can run reliably in the background</string>
     <string name="battery_optimization_benefits">• Ensures reliable message delivery\n• Maintains mesh network connectivity\n• Allows background message relay\n• Prevents connection drops</string>
     <string name="battery_optimization_check_again">Check Again</string>
     <string name="battery_optimization_skip">Skip for Now</string>
@@ -47,7 +47,7 @@
   <string name="notification_summary_more">and %1$d more</string>
   <string name="notification_messages_from_people">%1$d messages from %2$d people</string>
   <string name="notification_more_conversations">and %1$d more conversations</string>
-  <string name="notification_active_peers_title">bitchatters nearby!</string>
+  <string name="notification_active_peers_title">Trekkers nearby!</string>
   <string name="notification_active_peers_one">1 person around</string>
   <string name="notification_active_peers_many">%1$d people around</string>
   <string name="notification_new_messages">New Messages</string>
@@ -58,8 +58,8 @@
   <string name="notification_new_activity_in">New activity in %1$s</string>
   <string name="notification_messages_in">Messages in %1$s</string>
   <string name="notification_joined_conversation">%1$s joined the conversation</string>
-  <string name="notification_geohash_summary_title_mentions">bitchat - %1$d mentions</string>
-  <string name="notification_geohash_summary_title">bitchat - Location chats</string>
+  <string name="notification_geohash_summary_title_mentions">Kedar Hill Chat - %1$d mentions</string>
+  <string name="notification_geohash_summary_title">Kedar Hill Chat - Location chats</string>
   <string name="notification_geohash_summary_text">%1$d messages from %2$d locations</string>
   <string name="notification_mesh_mention_title_singular">Mentioned in Mesh Chat</string>
   <string name="notification_mesh_mention_title_plural">%1$d mentions in Mesh Chat</string>
@@ -77,7 +77,6 @@
   <string name="cd_favorite">Favorite</string>
   <string name="cd_favorited_you">Favorited you</string>
   <string name="cd_add_bookmark">Add bookmark</string>
-
   <!-- Chat header &amp; accessibility -->
   <string name="cd_nostr_reachable">Nostr reachable</string>
   <string name="cd_unread_private_messages">Messages</string>
@@ -115,7 +114,7 @@
   <string name="notification_reply">Reply</string>
   <string name="notification_mark_read">Mark read</string>
   <string name="notification_private_message">New private message</string>
-  <string name="notification_content_hidden">Open bitchat to view it</string>
+  <string name="notification_content_hidden">Open Kedar Hill Chat to view it</string>
   <string name="notification_channel_direct_messages">Direct Messages</string>
   <string name="notification_channel_direct_messages_description">Notifications for private messages from other users</string>
   <string name="notification_channel_geohash">Geohash Chats</string>
@@ -225,13 +224,13 @@
   <string name="cancel_lower">Cancel</string>
 
   <!-- APK Sharing -->
-  <string name="share_bitchat_title">Share BitChat</string>
+  <string name="share_bitchat_title">Share Kedar Hill Chat</string>
   <string name="share_bitchat_subtitle">Share installation file for offline distribution</string>
-  <string name="share_apk_title">Share BitChat App</string>
-  <string name="share_apk_explanation">This will share the BitChat installation file(s) so others can install the app without internet access. Perfect for mesh network expansion!</string>
-  <string name="share_apk_receiver_instructions">The receiver will need to:\n• Enable \"Install from unknown sources\" in Android settings\n• Uninstall BitChat first if already installed (signatures differ)</string>
+  <string name="share_apk_title">Share Kedar Hill Chat App</string>
+  <string name="share_apk_explanation">This will share the Kedar Hill Chat installation file(s) so others can install the app without internet access. Perfect for mesh network expansion!</string>
+  <string name="share_apk_receiver_instructions">The receiver will need to:\n• Enable \"Install from unknown sources\" in Android settings\n• Uninstall Kedar Hill Chat first if already installed (signatures differ)</string>
   <string name="share_apk_confirm">Share App</string>
-  <string name="share_apk_chooser_title">Share BitChat via…</string>
+  <string name="share_apk_chooser_title">Share Kedar Hill Chat via…</string>
   <string name="share_apk_error">Failed to prepare app for sharing. Please try again.</string>
 
   <!-- Universal APK Preparation -->
@@ -291,10 +290,10 @@
   <string name="prepare_apk_error_resume_rejected">%1$s rejected the saved download position. The next attempt will restart the download.</string>
   <string name="prepare_apk_error_incomplete">%1$s download ended before all bytes arrived. It can be resumed.</string>
   <string name="prepare_apk_error_invalid_resume">%1$s returned an invalid resume response. The next attempt will restart the download.</string>
-  <string name="prepare_apk_error_untrusted_key">The APK from %1$s is not signed by a trusted BitChat release key.</string>
+  <string name="prepare_apk_error_untrusted_key">The APK from %1$s is not signed by a trusted Kedar Hill Chat release key.</string>
   <string name="prepare_apk_error_not_universal">%1$s returned an architecture-specific APK, not the required universal APK.</string>
   <string name="prepare_apk_error_apk_unreadable">The downloaded APK could not be read.</string>
-  <string name="prepare_apk_error_not_bitchat">The downloaded file is not a BitChat APK.</string>
+  <string name="prepare_apk_error_not_bitchat">The downloaded file is not a Kedar Hill Chat APK.</string>
   <string name="prepare_apk_error_no_version">The downloaded APK has no version information.</string>
   <string name="prepare_apk_error_source_failed">%1$s download failed.</string>
   <string name="prepare_apk_error_all_sources">All configured APK sources failed.</string>
@@ -317,11 +316,11 @@
 
   <!-- APK Installation -->
   <string name="install_bitchat_title">Install Received APK</string>
-  <string name="install_bitchat_subtitle">Install BitChat from received files</string>
-  <string name="install_apk_dialog_title">Install BitChat Update</string>
-  <string name="install_apk_dialog_message">Install BitChat from the received APK file(s)? This allows offline app distribution in mesh networks.</string>
+  <string name="install_bitchat_subtitle">Install Kedar Hill Chat from received files</string>
+  <string name="install_apk_dialog_title">Install Kedar Hill Chat Update</string>
+  <string name="install_apk_dialog_message">Install Kedar Hill Chat from the received APK file(s)? This allows offline app distribution in mesh networks.</string>
   <string name="install_apk_permission_title">Permission Required</string>
-  <string name="install_apk_permission_message">BitChat needs permission to install packages for self-distribution. Please enable \"Install unknown apps\" in the next screen.</string>
+  <string name="install_apk_permission_message">Kedar Hill Chat needs permission to install packages for self-distribution. Please enable \"Install unknown apps\" in the next screen.</string>
   <string name="install_apk_confirm">Install</string>
   <string name="install_apk_grant_permission">Grant Permission</string>
   <string name="install_apk_select_files">Select APK Files</string>
@@ -345,7 +344,7 @@
   <string name="cd_open_map">Open map</string>
   <string name="cd_remove_bookmark">Remove bookmark</string>
   <string name="cd_teleport">Teleport</string>
-  <string name="notification_action_quit_bitchat">Quit bitchat</string>
+  <string name="notification_action_quit_bitchat">Quit Kedar Hill Chat</string>
   <string name="about_background_title">Run in Background</string>
   <string name="about_background_desc">Keep mesh active when app is closed (foreground service)</string>
   <string name="cd_leave_channel">Leave channel</string>

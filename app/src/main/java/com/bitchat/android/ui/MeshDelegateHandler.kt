@@ -160,12 +160,14 @@ class MeshDelegateHandler(
     
     override fun didReceiveDeliveryAck(messageID: String, recipientPeerID: String) {
         coroutineScope.launch {
+            com.bitchat.android.services.MessageRoutingLogTracker.log(messageID, "✅ Delivered to $recipientPeerID (Mesh ACK received)")
             messageManager.updateMessageDeliveryStatus(messageID, DeliveryStatus.Delivered(recipientPeerID, Date()))
         }
     }
     
     override fun didReceiveReadReceipt(messageID: String, recipientPeerID: String) {
         coroutineScope.launch {
+            com.bitchat.android.services.MessageRoutingLogTracker.log(messageID, "👁️ Read by $recipientPeerID")
             messageManager.updateMessageDeliveryStatus(messageID, DeliveryStatus.Read(recipientPeerID, Date()))
         }
     }

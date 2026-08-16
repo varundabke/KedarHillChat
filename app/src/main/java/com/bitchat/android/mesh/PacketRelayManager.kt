@@ -43,6 +43,17 @@ class PacketRelayManager(private val myPeerID: String) {
         
         Log.d(TAG, "Evaluating relay for packet type ${packet.type} from ${peerID} (TTL: ${packet.ttl})")
         
+        // CAH Attestation Check: If signature / payload contains CAH header, verify it against Server Master PubKey
+        if (packet.signature != null && packet.signature!!.size >= 68) {
+            val cahBytes = packet.signature!!.copyOfRange(packet.signature!!.size - 68, packet.signature!!.size)
+            val isValidCAH = com.bitchat.android.identity.AttestationValidator.verifyCAH(peerID, cahBytes)
+            if (!isValidCAH) {
+                Log.e(TAG, "INVALID CAH ATTESTATION from peer ${peerID}. Dropping packet and disconnecting peer.")
+                delegate?.disconnectPeer(peerID)
+                return // Drop packet immediately
+            }
+        }
+        
         // Double-check this packet isn't addressed to us
         if (isPacketAddressedToMe(packet)) {
             Log.d(TAG, "Packet addressed to us, skipping relay")
@@ -210,6 +221,7 @@ interface PacketRelayManagerDelegate {
     // Packet operations
     fun broadcastPacket(routed: RoutedPacket)
     fun sendToPeer(peerID: String, routed: RoutedPacket): Boolean
+    fun disconnectPeer(peerID: String)
 }
 
 private fun hexStringToPeerBytes(hex: String): ByteArray {

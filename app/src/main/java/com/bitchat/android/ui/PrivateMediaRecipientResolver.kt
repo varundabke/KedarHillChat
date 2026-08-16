@@ -18,32 +18,38 @@ internal object PrivateMediaRecipientResolver {
         val requested = requestedRecipientID.trim()
         val conversationID = ContactDirectory.canonicalConversationId(requested)
 
+        val nostrPubkey = com.bitchat.android.nostr.GeohashAliasRegistry.get(requested) ?: requested
+        val mappedBlePeerID = runCatching {
+            com.bitchat.android.favorites.FavoritesPersistenceService.shared.findPeerIDForNostrPubkey(nostrPubkey)
+        }.getOrNull()
+
         val directoryPeerID = runCatching {
             ContactDirectory.resolve(requested).meshPeerID
         }.getOrNull()
         val directPeerID = requested.takeIf(ContactIdentityResolver::isMeshPeerId)
-        val expectedFingerprint =
-            ContactIdentityResolver.fingerprintFromContactConversationId(conversationID)
-                ?: requested
-                    .takeIf(ContactIdentityResolver::isNoiseKeyHex)
-                    ?.let(ContactIdentityResolver::bytesFromHex)
-                    ?.let(ContactIdentityResolver::fingerprintHex)
-        val discoveredPeerID = expectedFingerprint?.let { fingerprint ->
-            runCatching {
-                meshService.getPeerNicknames().keys.firstOrNull { candidatePeerID ->
-                    val info = meshService.getPeerInfo(candidatePeerID)
-                    val noisePublicKey = info?.noisePublicKey
-                    info?.isConnected == true &&
-                        noisePublicKey != null &&
-                        ContactIdentityResolver.fingerprintHex(noisePublicKey)
-                            .equals(fingerprint, ignoreCase = true)
-                }
-            }.getOrNull()
+
+        val connectedPeers = runCatching { meshService.getPeerNicknames().keys }.getOrDefault(emptySet())
+        val candidateIDs = listOfNotNull(mappedBlePeerID, directoryPeerID, directPeerID)
+        val connectedMeshPeerID = candidateIDs.firstOrNull { candidate ->
+            ContactIdentityResolver.isMeshPeerId(candidate) &&
+            (meshService.getPeerInfo(candidate)?.isConnected == true ||
+             connectedPeers.any { it.startsWith(candidate, ignoreCase = true) || candidate.startsWith(it, ignoreCase = true) })
         }
 
-        val meshPeerID = (directoryPeerID ?: directPeerID ?: discoveredPeerID)
+        if (connectedMeshPeerID != null) {
+            return PrivateMediaRecipient(conversationID, connectedMeshPeerID)
+        }
+
+        // If any connected peer is online, attempt best-match
+        val activeDiscoveredPeerID = connectedPeers.firstOrNull { candidate ->
+            val info = meshService.getPeerInfo(candidate)
+            info?.isConnected == true
+        }
+
+        val meshPeerID = (connectedMeshPeerID ?: activeDiscoveredPeerID ?: mappedBlePeerID ?: directoryPeerID ?: directPeerID)
             ?.takeIf(ContactIdentityResolver::isMeshPeerId)
-            ?: return null
+            ?: ""
+
         return PrivateMediaRecipient(conversationID, meshPeerID)
     }
 }

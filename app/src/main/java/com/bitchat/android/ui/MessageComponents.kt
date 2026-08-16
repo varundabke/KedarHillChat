@@ -8,6 +8,8 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Bluetooth
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.Animatable
@@ -32,6 +34,7 @@ import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -41,6 +44,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.DropdownMenu
@@ -940,92 +944,94 @@ private fun BubbleTextMessageLayout(
                 }
             }
 
-            Box(
-                modifier = Modifier
-                    .align(if (isSelf) Alignment.CenterEnd else Alignment.CenterStart)
-                    .widthIn(max = maxBubbleWidth)
-                    .border(
-                        width = 1.dp,
-                        color = authorColor.copy(alpha = ChatVisualTokens.BubbleBorderAlpha),
-                        shape = bubbleShape
-                    )
-                    .background(
-                        color = authorColor.copy(alpha = ChatVisualTokens.BubbleBackgroundAlpha),
-                        shape = bubbleShape
-                    )
-                    .padding(
-                        horizontal = ChatVisualTokens.BubblePaddingHorizontal,
-                        vertical = ChatVisualTokens.BubblePaddingVertical,
-                    )
+            Column(
+                horizontalAlignment = if (isSelf) Alignment.End else Alignment.Start,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    // The sender's name heads the first bubble of their run, like classic group
-                    // messengers, instead of floating above it. Own bubbles never show a name —
-                    // the end side is attribution enough. Continuation bubbles skip it too.
-                    if (showSender && !isSelf) {
-                        AnnotatedClickableText(
-                            text = senderText,
-                            annotationTags = listOf("nickname_click"),
-                            onAnnotationClick = { tag, item ->
-                                if (tag == "nickname_click" && !isSelf && onNicknameClick != null) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onNicknameClick.invoke(item)
-                                    true
-                                } else {
-                                    false
-                                }
-                            },
-                            onLongPress = onLongPress,
-                            fontFamily = BitchatFontFamily,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                            style = MessageSenderTextStyle,
+                Box(
+                    modifier = Modifier
+                        .widthIn(max = maxBubbleWidth)
+                        .border(
+                            width = 1.dp,
+                            color = authorColor.copy(alpha = ChatVisualTokens.BubbleBorderAlpha),
+                            shape = bubbleShape
                         )
-                    }
-
-                    Box(
-                        modifier = if (isSelf && metaPlan != null) {
-                            Modifier.width(with(density) { metaPlan!!.widthPx.toDp() })
-                        } else {
-                            Modifier
+                        .background(
+                            color = authorColor.copy(alpha = ChatVisualTokens.BubbleBackgroundAlpha),
+                            shape = bubbleShape
+                        )
+                        .padding(
+                            horizontal = ChatVisualTokens.BubblePaddingHorizontal,
+                            vertical = ChatVisualTokens.BubblePaddingVertical,
+                        )
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        // The sender's name heads the first bubble of their run, like classic group
+                        // messengers, instead of floating above it. Own bubbles never show a name —
+                        // the end side is attribution enough. Continuation bubbles skip it too.
+                        if (showSender && !isSelf) {
+                            AnnotatedClickableText(
+                                text = senderText,
+                                annotationTags = listOf("nickname_click"),
+                                onAnnotationClick = { tag, item ->
+                                    if (tag == "nickname_click" && !isSelf && onNicknameClick != null) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onNicknameClick.invoke(item)
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                },
+                                onLongPress = onLongPress,
+                                fontFamily = BitchatFontFamily,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                style = MessageSenderTextStyle,
+                            )
                         }
-                    ) {
-                        AnnotatedClickableText(
-                            text = bodyText,
-                            annotationTags = listOf("geohash_click", "url_click"),
-                            onAnnotationClick = { tag, item ->
-                                when (tag) {
-                                    "geohash_click" -> {
-                                        navigateToGeohash(context, item)
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        true
+
+                        Box(
+                            modifier = if (isSelf && metaPlan != null) {
+                                Modifier.width(with(density) { metaPlan!!.widthPx.toDp() })
+                            } else {
+                                Modifier
+                            }
+                        ) {
+                            AnnotatedClickableText(
+                                text = bodyText,
+                                annotationTags = listOf("geohash_click", "url_click"),
+                                onAnnotationClick = { tag, item ->
+                                    when (tag) {
+                                        "geohash_click" -> {
+                                            navigateToGeohash(context, item)
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            true
+                                        }
+
+                                        "url_click" -> {
+                                            openMessageUrl(context, item)
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            true
+                                        }
+
+                                        else -> false
                                     }
-
-                                    "url_click" -> {
-                                        openMessageUrl(context, item)
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        true
+                                },
+                                onLongPress = onLongPress,
+                                modifier = Modifier.padding(
+                                    bottom = if (metaPlan?.reserveOwnLine == true) {
+                                        with(density) { clusterSize.height.toDp() }
+                                    } else {
+                                        0.dp
                                     }
+                                ),
+                                fontFamily = BitchatFontFamily,
+                                softWrap = true,
+                                overflow = TextOverflow.Visible,
+                                style = MessageBodyTextStyle.copy(color = MaterialTheme.colorScheme.onSurface),
+                                onTextLayout = { bodyLayout = it },
+                            )
 
-                                    else -> false
-                                }
-                            },
-                            onLongPress = onLongPress,
-                            modifier = Modifier.padding(
-                                bottom = if (metaPlan?.reserveOwnLine == true) {
-                                    with(density) { clusterSize.height.toDp() }
-                                } else {
-                                    0.dp
-                                }
-                            ),
-                            fontFamily = BitchatFontFamily,
-                            softWrap = true,
-                            overflow = TextOverflow.Visible,
-                            style = MessageBodyTextStyle.copy(color = MaterialTheme.colorScheme.onSurface),
-                            onTextLayout = { bodyLayout = it },
-                        )
-
-                        if (isSelf) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
@@ -1033,11 +1039,13 @@ private fun BubbleTextMessageLayout(
                                     .onSizeChanged { clusterSize = it }
                                     .graphicsLayer { alpha = if (metaPlan != null) 1f else 0f },
                             ) {
+                                MessageTransportIcon(message = message)
+                                Spacer(Modifier.width(3.dp))
                                 Text(
                                     text = formatTextMessageMetadata(message, timeFormatter),
                                     fontFamily = BitchatFontFamily,
                                 )
-                                if (message.isPrivate) {
+                                if (isSelf && message.isPrivate) {
                                     message.deliveryStatus?.let { status ->
                                         Spacer(Modifier.width(4.dp))
                                         DeliveryStatusIcon(status = status)
@@ -1046,6 +1054,14 @@ private fun BubbleTextMessageLayout(
                             }
                         }
                     }
+                }
+
+                if (isSelf) {
+                    MessageRoutingLogsView(
+                        messageId = message.id,
+                        deliveryStatus = message.deliveryStatus,
+                        modifier = Modifier.widthIn(max = maxBubbleWidth)
+                    )
                 }
             }
         }
@@ -1232,6 +1248,23 @@ private fun deliveryCheckRank(status: DeliveryStatus): Int = when (status) {
 }
 
 @Composable
+fun MessageTransportIcon(message: BitchatMessage, modifier: Modifier = Modifier) {
+    val isNostr = message.senderNostrPubkey != null ||
+                  message.isRelay ||
+                  message.senderPeerID?.startsWith("nostr_") == true
+    val icon = if (isNostr) Icons.Filled.Public else Icons.Filled.Bluetooth
+    val tint = if (isNostr) Color(0xFF007AFF) else Color(0xFF34C759)
+    val contentDescription = if (isNostr) "Internet (Nostr)" else "BLE Mesh"
+    
+    androidx.compose.material3.Icon(
+        imageVector = icon,
+        contentDescription = contentDescription,
+        tint = tint,
+        modifier = modifier.size(11.dp)
+    )
+}
+
+@Composable
 fun DeliveryStatusIcon(status: DeliveryStatus) {
     val colorScheme = MaterialTheme.colorScheme
     val (firstTarget, secondTarget) = deliveryCheckColors(status, colorScheme)
@@ -1275,4 +1308,57 @@ fun DeliveryStatusIcon(status: DeliveryStatus) {
             scaleY = scale.value
         }
     )
+}
+
+@Composable
+fun MessageRoutingLogsView(
+    messageId: String,
+    deliveryStatus: DeliveryStatus?,
+    modifier: Modifier = Modifier
+) {
+    val allLogs by com.bitchat.android.services.MessageRoutingLogTracker.logs.collectAsState()
+    val logsForMsg = allLogs[messageId] ?: emptyList()
+    if (logsForMsg.isEmpty()) return
+
+    val isDelivered = deliveryStatus is DeliveryStatus.Delivered || deliveryStatus is DeliveryStatus.Read
+
+    androidx.compose.material3.Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = Color(0xFF0F172A).copy(alpha = 0.95f),
+        border = androidx.compose.foundation.BorderStroke(1.dp, if (isDelivered) Color(0xFF1E293B) else Color(0xFF334155)),
+        modifier = modifier.padding(top = 3.dp, bottom = 2.dp)
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(if (isDelivered) Color(0xFF10B981) else Color(0xFFF59E0B))
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (isDelivered) "SYSTEM LOGS (DELIVERED)" else "SYSTEM ROUTING LOGS",
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isDelivered) Color(0xFF10B981) else Color(0xFF38BDF8),
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                )
+            }
+            Spacer(modifier = Modifier.height(3.dp))
+            logsForMsg.forEach { logLine ->
+                val isError = logLine.contains("⚠️") || logLine.contains("rejected") || logLine.contains("Error") || logLine.contains("failed")
+                Text(
+                    text = logLine,
+                    fontSize = 9.5.sp,
+                    lineHeight = 13.sp,
+                    color = if (isError) Color(0xFFF87171) else Color(0xFF94A3B8),
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                )
+            }
+        }
+    }
 }

@@ -37,10 +37,12 @@ class BluetoothGattServerManager(
     }
     
     // Core Bluetooth components
-    private val bluetoothManager: BluetoothManager = 
-        context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
-    private val bluetoothAdapter: BluetoothAdapter? = bluetoothManager.adapter
-    private val bleAdvertiser: BluetoothLeAdvertiser? = bluetoothAdapter?.bluetoothLeAdvertiser
+    private val bluetoothManager: BluetoothManager
+        get() = context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
+    private val bluetoothAdapter: BluetoothAdapter?
+        get() = bluetoothManager.adapter
+    private val bleAdvertiser: BluetoothLeAdvertiser?
+        get() = bluetoothAdapter?.bluetoothLeAdvertiser
     
     // GATT server for peripheral mode
     private var gattServer: BluetoothGattServer? = null
@@ -343,12 +345,30 @@ class BluetoothGattServerManager(
         )
         characteristic?.addDescriptor(descriptor)
         
-        val service = BluetoothGattService(AppConstants.Mesh.Gatt.SERVICE_UUID, BluetoothGattService.SERVICE_TYPE_PRIMARY)
-        service.addCharacteristic(characteristic)
+        // Add Kedar Hill Service
+        val kedarService = BluetoothGattService(AppConstants.Mesh.Gatt.KEDAR_SERVICE_UUID, BluetoothGattService.SERVICE_TYPE_PRIMARY)
+        kedarService.addCharacteristic(characteristic)
+        gattServer?.addService(kedarService)
+
+        // Add Bitchat Service for dual compatibility
+        val bitchatCharacteristic = BluetoothGattCharacteristic(
+            AppConstants.Mesh.Gatt.CHARACTERISTIC_UUID,
+            BluetoothGattCharacteristic.PROPERTY_READ or
+                    BluetoothGattCharacteristic.PROPERTY_WRITE or
+                    BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE or
+                    BluetoothGattCharacteristic.PROPERTY_NOTIFY,
+            BluetoothGattCharacteristic.PERMISSION_READ or BluetoothGattCharacteristic.PERMISSION_WRITE
+        )
+        val bitchatDescriptor = BluetoothGattDescriptor(
+            AppConstants.Mesh.Gatt.DESCRIPTOR_UUID,
+            BluetoothGattDescriptor.PERMISSION_READ or BluetoothGattDescriptor.PERMISSION_WRITE
+        )
+        bitchatCharacteristic.addDescriptor(bitchatDescriptor)
+        val bitchatService = BluetoothGattService(AppConstants.Mesh.Gatt.BITCHAT_SERVICE_UUID, BluetoothGattService.SERVICE_TYPE_PRIMARY)
+        bitchatService.addCharacteristic(bitchatCharacteristic)
+        gattServer?.addService(bitchatService)
         
-        gattServer?.addService(service)
-        
-        Log.i(TAG, "GATT server setup complete")
+        Log.i(TAG, "GATT server setup complete (dual Kedar & Bitchat services registered)")
     }
     
     /**
@@ -375,19 +395,30 @@ class BluetoothGattServerManager(
             Log.d(TAG, "Not starting advertising: GATT Server disabled via debug settings")
             return
         }
-        if (bleAdvertiser == null) {
+        val advertiser = bleAdvertiser
+        if (advertiser == null) {
             Log.w(TAG, "Not starting advertising: BLE advertiser not available on this device")
             return
         }
-        if (!bluetoothAdapter.isMultipleAdvertisementSupported) {
+        val adapter = bluetoothAdapter
+        if (adapter == null || !adapter.isMultipleAdvertisementSupported) {
             Log.w(TAG, "Not starting advertising: multiple advertisement not supported on this device")
             return
         }
 
+        val modeStr = context.getSharedPreferences("bitchat_prefs", android.content.Context.MODE_PRIVATE)
+            .getString("mesh_discovery_mode", AppConstants.MeshDiscoveryMode.KEDAR_ONLY.name)
+        val mode = try {
+            AppConstants.MeshDiscoveryMode.valueOf(modeStr ?: AppConstants.MeshDiscoveryMode.KEDAR_ONLY.name)
+        } catch (_: Exception) {
+            AppConstants.MeshDiscoveryMode.KEDAR_ONLY
+        }
+        val advertiseUuid = AppConstants.Mesh.Gatt.getPrimaryAdvertiseUuid(mode)
+
         val settings = powerManager.getAdvertiseSettings()
         
         val data = AdvertiseData.Builder()
-            .addServiceUuid(ParcelUuid(AppConstants.Mesh.Gatt.SERVICE_UUID))
+            .addServiceUuid(ParcelUuid(advertiseUuid))
             .setIncludeTxPowerLevel(false)
             .setIncludeDeviceName(false)
             .build()
@@ -401,7 +432,7 @@ class BluetoothGattServerManager(
         }
         
         val scanResponse = AdvertiseData.Builder()
-            .addServiceData(ParcelUuid(AppConstants.Mesh.Gatt.SERVICE_UUID), peerIDBytes)
+            .addServiceData(ParcelUuid(advertiseUuid), peerIDBytes)
             .setIncludeTxPowerLevel(false)
             .setIncludeDeviceName(false)
             .build()
@@ -437,7 +468,7 @@ class BluetoothGattServerManager(
         }
         
         try {
-            bleAdvertiser.startAdvertising(settings, data, scanResponse, advertiseCallback)
+            advertiser.startAdvertising(settings, data, scanResponse, advertiseCallback)
         } catch (se: SecurityException) {
             Log.e(TAG, "SecurityException starting advertising (missing permission?): ${se.message}")
         } catch (e: Exception) {
@@ -450,9 +481,10 @@ class BluetoothGattServerManager(
      */
     @Suppress("DEPRECATION")
     private fun stopAdvertising() {
-        if (!permissionManager.hasBluetoothPermissions() || bleAdvertiser == null) return
+        val advertiser = bleAdvertiser
+        if (!permissionManager.hasBluetoothPermissions() || advertiser == null) return
         try {
-            advertiseCallback?.let { cb -> bleAdvertiser.stopAdvertising(cb) }
+            advertiseCallback?.let { cb -> advertiser.stopAdvertising(cb) }
         } catch (e: Exception) {
             Log.w(TAG, "Error stopping advertising: ${e.message}")
         }

@@ -74,7 +74,17 @@ object ContactDirectory {
                 ContactIdentityResolver.bytesFromHex(peerOrConversationID)
             else -> null
         }
+        val mappedBlePeerID = runCatching {
+            val nostrPub = com.bitchat.android.nostr.GeohashAliasRegistry.get(peerOrConversationID) ?: peerOrConversationID
+            val nostrHex = ContactIdentityResolver.nostrPubkeyHex(nostrPub) ?: nostrPub
+            com.bitchat.android.favorites.FavoritesPersistenceService.shared.findPeerIDForNostrPubkey(nostrHex)
+                ?: com.bitchat.android.favorites.FavoritesPersistenceService.shared.findPeerIDForNostrPubkey(nostrPub)
+                ?: com.bitchat.android.favorites.FavoritesPersistenceService.shared.findPeerIDForNostrPubkey(peerOrConversationID)
+        }.getOrNull()
+
         val liveMeshPeerID = contactFingerprint?.let { findLiveMeshPeerForFingerprint(it) }
+            ?: findLiveMeshPeerForTarget(peerOrConversationID)
+            ?: mappedBlePeerID?.takeIf { isMeshPeerConnected(it) }
             ?: peerOrConversationID.takeIf { ContactIdentityResolver.isMeshPeerId(it) && isMeshPeerConnected(it) }
 
         return ContactResolution(
@@ -86,15 +96,37 @@ object ContactDirectory {
                     runCatching {
                         FavoritesPersistenceService.shared.findNostrPubkeyForPeerID(it)
                     }.getOrNull()
-                },
-            // A connected peer's current announcement is authoritative. Favorite and fingerprint
-            // records are offline fallbacks and can legitimately contain an older nickname.
-            displayName = liveMeshPeerID?.let { meshProvider?.invoke()?.getPeerInfo(it)?.nickname }
-                ?.takeIf { it.isNotBlank() && !it.equals("Unknown", ignoreCase = true) }
-                ?: favorite?.peerNickname?.takeIf {
-                    it.isNotBlank() && !it.equals("Unknown", ignoreCase = true)
                 }
-                ?: contactFingerprint?.let { cachedFingerprintNickname(it) },
+                ?: contactFingerprint?.let {
+                    runCatching { FavoritesPersistenceService.shared.findNostrPubkeyForPeerID(it) }.getOrNull()
+                }
+                ?: runCatching {
+                    FavoritesPersistenceService.shared.findNostrPubkeyForPeerID(peerOrConversationID)
+                }.getOrNull()
+                ?: contactFingerprint?.let { com.bitchat.android.nostr.GeohashAliasRegistry.get(it) }
+                ?: com.bitchat.android.nostr.GeohashAliasRegistry.get(peerOrConversationID),
+            displayName = run {
+                val cleanId = peerOrConversationID.removePrefix("contact_").removePrefix("nostr_").removePrefix("nostr:")
+                val aliasNick = com.bitchat.android.nostr.GeohashAliasRegistry.getNickname(peerOrConversationID)
+                    ?: com.bitchat.android.nostr.GeohashAliasRegistry.getNickname(cleanId)
+                    ?: (com.bitchat.android.nostr.GeohashAliasRegistry.get(peerOrConversationID)?.let { com.bitchat.android.nostr.GeohashAliasRegistry.getNickname(it) })
+                    ?: (com.bitchat.android.nostr.GeohashAliasRegistry.get(cleanId)?.let { com.bitchat.android.nostr.GeohashAliasRegistry.getNickname(it) })
+                val favNick = favorite?.peerNickname?.takeIf { it.isNotBlank() && !it.equals("Unknown", ignoreCase = true) }
+                val meshNick = liveMeshPeerID?.let { meshProvider?.invoke()?.getPeerInfo(it)?.nickname }
+                    ?.takeIf { it.isNotBlank() && !it.equals("Unknown", ignoreCase = true) }
+
+                when {
+                    aliasNick != null && aliasNick.contains("@") -> aliasNick
+                    favNick != null && favNick.contains("@") -> favNick
+                    meshNick != null && meshNick.contains("@") -> meshNick
+                    aliasNick != null && !aliasNick.startsWith("anon") -> aliasNick
+                    favNick != null && !favNick.startsWith("anon") -> favNick
+                    meshNick != null -> meshNick
+                    favNick != null -> favNick
+                    contactFingerprint != null -> cachedFingerprintNickname(contactFingerprint)
+                    else -> null
+                }
+            },
             isMutualFavorite = favorite?.isMutual == true
         )
     }
@@ -214,14 +246,53 @@ object ContactDirectory {
             val info = mesh.getPeerInfo(peerID)
             val noiseKey = info?.noisePublicKey ?: cachedNoiseKey(peerID)
             noiseKey != null &&
-                ContactIdentityResolver.fingerprintHex(noiseKey).equals(fingerprint, ignoreCase = true) &&
-                info?.isConnected == true
+                ContactIdentityResolver.fingerprintHex(noiseKey).equals(fingerprint, ignoreCase = true)
         }
+    }
+
+    private fun findLiveMeshPeerForTarget(target: String): String? {
+        val mesh = meshProvider?.invoke() ?: return null
+        val cleanTarget = target.removePrefix("nostr_").removePrefix("nostr:").removePrefix("contact_").lowercase()
+        val targetAliasHex = com.bitchat.android.nostr.GeohashAliasRegistry.get(target)?.lowercase()
+        val targetNickname = com.bitchat.android.nostr.GeohashAliasRegistry.getNickname(target)?.lowercase()
+
+        val allPeers = mesh.getPeerNicknames().keys.toList()
+        for (peerID in allPeers) {
+            val info = mesh.getPeerInfo(peerID)
+            val pidLower = peerID.lowercase()
+            val peerNoiseHex = info?.noisePublicKey?.let { ContactIdentityResolver.noiseKeyHex(it) }?.lowercase()
+            val peerNick = (mesh.getPeerNicknames()[peerID] ?: com.bitchat.android.nostr.GeohashAliasRegistry.getNickname(peerID))?.lowercase()
+
+            if (pidLower.startsWith(cleanTarget) || cleanTarget.startsWith(pidLower)) {
+                return peerID
+            }
+            if (peerNoiseHex != null && (peerNoiseHex.startsWith(cleanTarget) || cleanTarget.startsWith(peerNoiseHex))) {
+                return peerID
+            }
+            if (targetAliasHex != null && peerNoiseHex != null && (peerNoiseHex.startsWith(targetAliasHex) || targetAliasHex.startsWith(peerNoiseHex))) {
+                return peerID
+            }
+            if (targetNickname != null && peerNick != null && (peerNick == targetNickname || peerNick.contains(targetNickname) || targetNickname.contains(peerNick))) {
+                return peerID
+            }
+            val mappedNostr = runCatching { com.bitchat.android.favorites.FavoritesPersistenceService.shared.findNostrPubkeyForPeerID(peerID) }.getOrNull()
+            val mappedNostrHex = mappedNostr?.let { ContactIdentityResolver.nostrPubkeyHex(it) }?.lowercase() ?: mappedNostr?.lowercase()
+            if (mappedNostrHex != null) {
+                if (mappedNostrHex.startsWith(cleanTarget) || cleanTarget.startsWith(mappedNostrHex)) {
+                    return peerID
+                }
+                if (targetAliasHex != null && (mappedNostrHex.startsWith(targetAliasHex) || targetAliasHex.startsWith(mappedNostrHex))) {
+                    return peerID
+                }
+            }
+        }
+        return null
     }
 
     private fun isMeshPeerConnected(peerID: String): Boolean =
         try {
-            meshProvider?.invoke()?.getPeerInfo(peerID)?.isConnected == true
+            val mesh = meshProvider?.invoke()
+            mesh != null && (mesh.getPeerInfo(peerID) != null || mesh.getPeerNicknames().containsKey(peerID))
         } catch (_: Exception) {
             false
         }

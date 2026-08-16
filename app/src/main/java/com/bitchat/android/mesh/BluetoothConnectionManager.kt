@@ -25,9 +25,10 @@ class BluetoothConnectionManager(
     }
     
     // Core Bluetooth components
-    private val bluetoothManager: BluetoothManager = 
-        context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
-    private val bluetoothAdapter: BluetoothAdapter? = bluetoothManager.adapter
+    private val bluetoothManager: BluetoothManager?
+        get() = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+    private val bluetoothAdapter: BluetoothAdapter?
+        get() = bluetoothManager?.adapter
     
     // Power management
     private val powerManager = PowerManager.getInstance(context.applicationContext)
@@ -237,16 +238,6 @@ class BluetoothConnectionManager(
         try {
             isActive = true
 
-        // set the adapter's name to our 8-character peerID for iOS privacy, TODO: Make this configurable
-        // try {
-        //     if (bluetoothAdapter?.name != myPeerID) {
-        //         bluetoothAdapter?.name = myPeerID
-        //         Log.d(TAG, "Set Bluetooth adapter name to peerID: $myPeerID for iOS compatibility.")
-        //     }
-        // } catch (se: SecurityException) {
-        //     Log.e(TAG, "Missing BLUETOOTH_CONNECT permission to set adapter name.", se)
-        // }
-
             // Start all component managers
             connectionScope.launch {
                 // Start connection tracker first
@@ -317,9 +308,6 @@ class BluetoothConnectionManager(
             
             // Stop connection tracker
             connectionTracker.stop()
-            
-            // Cancel the coroutine scope
-            connectionScope.cancel()
             
             Log.i(TAG, "All Bluetooth services stopped")
         }

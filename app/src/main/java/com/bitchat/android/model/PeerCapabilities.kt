@@ -32,8 +32,11 @@ data class PeerCapabilities(val rawValue: Long) : Parcelable {
         /** Noise-encrypted private BitchatFilePacket using payload type 0x20. */
         val PRIVATE_MEDIA = PeerCapabilities(1L shl 8)
 
+        /** Kedar Hill Chat authenticated Google SSO attestation capability. */
+        val KEDAR_HILL_APP = PeerCapabilities(1L shl 16)
+
         /** Capabilities implemented by this Android build. */
-        val LOCAL_SUPPORTED = PRIVATE_MEDIA
+        val LOCAL_SUPPORTED = PeerCapabilities(PRIVATE_MEDIA.rawValue or KEDAR_HILL_APP.rawValue)
 
         /**
          * Decode the low 64 bits and ignore any future extension bytes, which

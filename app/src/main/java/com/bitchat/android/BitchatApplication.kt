@@ -70,6 +70,12 @@ class BitchatApplication : Application() {
         // process level so closing the Activity does not disconnect Nostr.
         try { com.bitchat.android.nostr.NostrBackgroundRuntime.initialize(this) } catch (_: Exception) { }
 
+        // Initialize High-Speed Local Wi-Fi Router / LAN Mesh (mDNS _kedarhill._tcp)
+        try { com.bitchat.android.net.WifiLanMeshService.getInstance(this).start() } catch (_: Exception) { }
+
+        // Initialize High-Speed Offline Wi-Fi Direct (P2P) Mesh
+        try { com.bitchat.android.net.WifiDirectMeshService.getInstance(this).start() } catch (_: Exception) { }
+
         // Initialize mesh service preferences
         try { com.bitchat.android.service.MeshServicePreferences.init(this) } catch (_: Exception) { }
 

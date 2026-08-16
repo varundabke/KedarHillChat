@@ -273,13 +273,16 @@ class PeerManager {
      * Get peer info with dynamic direct connection status
      */
     fun getPeerInfo(peerID: String): PeerInfo? {
-        return peers[peerID]?.let { info ->
-            // Dynamically check direct connection status from ConnectionManager
-            val isDirect = isPeerDirectlyConnected?.invoke(peerID) ?: false
-            if (info.isDirectConnection != isDirect) {
-                info.copy(isDirectConnection = isDirect)
+        val info = peers[peerID]
+            ?: peers[peerID.take(16)]
+            ?: peers[peerID.take(8)]
+            ?: peers.entries.firstOrNull { it.key.startsWith(peerID, ignoreCase = true) || peerID.startsWith(it.key, ignoreCase = true) }?.value
+        return info?.let {
+            val isDirect = isPeerDirectlyConnected?.invoke(peerID) ?: isPeerDirectlyConnected?.invoke(it.id) ?: false
+            if (it.isDirectConnection != isDirect) {
+                it.copy(isDirectConnection = isDirect)
             } else {
-                info
+                it
             }
         }
     }

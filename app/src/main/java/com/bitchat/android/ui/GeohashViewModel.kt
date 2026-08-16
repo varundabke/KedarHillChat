@@ -433,6 +433,7 @@ class GeohashViewModel(
 
     override fun onStart(owner: LifecycleOwner) {
         Log.d(TAG, "🌍 App foregrounded: resuming Nostr streaming")
+        try { NostrRelayManager.getInstance(getApplication()).reconnectAll() } catch (_: Exception) { }
         // Android permission may have changed while backgrounded. Invalidate the
         // process-wide token before restoring any subscription or heartbeat.
         locationChannelManager?.syncPermissionState()

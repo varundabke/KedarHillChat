@@ -237,7 +237,7 @@ object NostrIdentityBridge {
         }
     }
     
-    private fun saveNostrPrivateKey(stateManager: SecureIdentityStateManager, privateKeyHex: String) {
+    fun saveNostrPrivateKey(stateManager: SecureIdentityStateManager, privateKeyHex: String) {
         try {
             // Use public methods instead of reflection to access the encrypted preferences
             stateManager.storeSecureValue(NOSTR_PRIVATE_KEY, privateKeyHex)

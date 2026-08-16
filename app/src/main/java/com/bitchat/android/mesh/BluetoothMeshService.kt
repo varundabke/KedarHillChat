@@ -17,6 +17,7 @@ import com.bitchat.android.protocol.SpecialRecipients
 import com.bitchat.android.model.RequestSyncPacket
 import com.bitchat.android.sync.GossipSyncManager
 import com.bitchat.android.util.toHexString
+import com.bitchat.android.services.ContactIdentityResolver
 import com.bitchat.android.services.VerificationService
 import com.bitchat.android.service.TransportBridgeService
 import kotlinx.coroutines.*
@@ -123,6 +124,7 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
     
     // Service state management
     private var isActive = false
+    private var periodicAnnounceJob: kotlinx.coroutines.Job? = null
     
     // Delegate for message callbacks (maintains same interface)
     var delegate: BluetoothMeshDelegate? = null
@@ -183,6 +185,8 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
         peerManager.isPeerDirectlyConnected = { peerID ->
             connectionManager.addressPeerMap.containsValue(peerID)
         }
+
+        registerBluetoothStateReceiver()
     }
 
     override fun send(packet: RoutedPacket) {
@@ -336,7 +340,8 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
             }
             
             override fun sendPacket(packet: BitchatPacket) {
-                broadcastRoutedPacket(RoutedPacket(packet))
+                val signedPacket = signPacketBeforeBroadcast(packet)
+                broadcastRoutedPacket(RoutedPacket(signedPacket))
             }
         }
         
@@ -436,7 +441,7 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
             override fun initiateNoiseHandshake(peerID: String) {
                 try {
                     // Initiate proper Noise handshake with specific peer
-                    val handshakeData = encryptionService.initiateHandshake(peerID)
+                    val handshakeData = encryptionService.initiateHandshake(peerID, replaceEstablished = true)
 
                     if (handshakeData != null) {
                         val packet = BitchatPacket(
@@ -594,6 +599,12 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
                         try {
                             gossipSyncManager.scheduleInitialSyncToPeer(observation.peerID, 1_000)
                         } catch (_: Exception) { }
+                        try {
+                            serviceScope.launch {
+                                delay(250)
+                                sendAnnouncementToPeer(observation.peerID, force = true)
+                            }
+                        } catch (_: Exception) { }
                     } else {
                         Log.d(TAG, "Ignoring ANNOUNCE from stale BLE link ${observation.relayAddress}")
                     }
@@ -685,7 +696,9 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
                 // Send initial announcements after services are ready
                 serviceScope.launch {
                     Log.i(TAG, "Device connected: ${device.address}")
-                    delay(200)
+                    delay(300)
+                    sendBroadcastAnnounce()
+                    delay(1200)
                     sendBroadcastAnnounce()
                 }
                 // Verbose debug: device connected
@@ -715,7 +728,8 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
                 // If the peer that used this link does not come back within a short grace
                 // period (no other link, no traffic), tear down their Noise session instead of
                 // waiting for the 3-minute stale-peer sweep.
-                if (peerID != null) {
+                val resolvedPeerID = peerID ?: connectionManager.addressPeerMap[device.address]
+                if (resolvedPeerID != null) {
                     val deviceAddress = device.address
                     val disconnectedAt = System.currentTimeMillis()
                     serviceScope.launch {
@@ -723,15 +737,16 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
                         try {
                             val linkBack =
                                 connectionManager.addressPeerMap.containsKey(deviceAddress) ||
-                                    connectionManager.addressPeerMap.containsValue(peerID)
-                            val lastSeen = peerManager.getPeerInfo(peerID)?.lastSeen ?: 0L
+                                    connectionManager.addressPeerMap.containsValue(resolvedPeerID)
+                            val lastSeen = peerManager.getPeerInfo(resolvedPeerID)?.lastSeen ?: 0L
                             val seenAfterDisconnect = lastSeen > disconnectedAt
                             if (!linkBack && !seenAfterDisconnect) {
-                                Log.i(TAG, "Peer $peerID did not return after disconnect; removing peer and Noise session")
-                                peerManager.removePeer(peerID)
+                                Log.i(TAG, "Peer $resolvedPeerID did not return after disconnect; removing peer and Noise session")
+                                peerManager.removePeer(resolvedPeerID)
+                                try { peerManager.refreshPeerList() } catch (_: Exception) { }
                             }
                         } catch (e: Exception) {
-                            Log.w(TAG, "Disconnect grace check failed for $peerID: ${e.message}")
+                            Log.w(TAG, "Disconnect grace check failed for $resolvedPeerID: ${e.message}")
                         }
                     }
                 }
@@ -771,6 +786,7 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
         }
         
         Log.i(TAG, "Starting Bluetooth mesh service with peer ID: $myPeerID")
+        registerBluetoothStateReceiver()
         
         if (connectionManager.startServices()) {
             isActive = true
@@ -778,6 +794,16 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
             
             // Start periodic syncs
             com.bitchat.android.service.MeshServiceHolder.startSharedGossip("BLE")
+
+            periodicAnnounceJob?.cancel()
+            periodicAnnounceJob = serviceScope.launch {
+                while (isActive) {
+                    delay(25_000)
+                    if (this@BluetoothMeshService.isActive && connectionManager.getConnectedDeviceCount() > 0) {
+                        sendBroadcastAnnounce()
+                    }
+                }
+            }
         } else {
             Log.e(TAG, "Failed to start Bluetooth services")
         }
@@ -797,10 +823,13 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
     private fun pauseServicesForTransportDisable() {
         Log.i(TAG, "Disabling BLE mesh transport")
         isActive = false
+        periodicAnnounceJob?.cancel()
+        periodicAnnounceJob = null
         com.bitchat.android.service.MeshServiceHolder.stopSharedGossip("BLE")
         TransportBridgeService.unregister("BLE")
         try { com.bitchat.android.services.AppStateStore.clearTransportPeers("BLE") } catch (_: Exception) { }
         try { com.bitchat.android.services.AppStateStore.clearTransportDirectPeers("BLE") } catch (_: Exception) { }
+        try { peerManager.clearAllPeers() } catch (_: Exception) { }
         connectionManager.disableTransport()
         try { peerManager.refreshPeerList() } catch (_: Exception) { }
     }
@@ -816,6 +845,8 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
         
         Log.i(TAG, "Stopping Bluetooth mesh service")
         isActive = false
+        periodicAnnounceJob?.cancel()
+        periodicAnnounceJob = null
         TransportBridgeService.unregister("BLE")
         try { com.bitchat.android.services.AppStateStore.clearTransportPeers("BLE") } catch (_: Exception) { }
         try { com.bitchat.android.services.AppStateStore.clearTransportDirectPeers("BLE") } catch (_: Exception) { }
@@ -836,10 +867,50 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
             messageHandler.shutdown()
             packetProcessor.shutdown()
             
-            // Mark this instance as terminated and cancel its scope so it won't be reused
             terminated = true
+            unregisterBluetoothStateReceiver()
             serviceScope.cancel()
             Log.i(TAG, "BluetoothMeshService terminated and scope cancelled")
+        }
+    }
+
+    private var bluetoothStateReceiver: android.content.BroadcastReceiver? = null
+
+    private fun registerBluetoothStateReceiver() {
+        if (bluetoothStateReceiver != null) return
+        bluetoothStateReceiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: android.content.Intent?) {
+                if (intent?.action == android.bluetooth.BluetoothAdapter.ACTION_STATE_CHANGED) {
+                    val state = intent.getIntExtra(android.bluetooth.BluetoothAdapter.EXTRA_STATE, android.bluetooth.BluetoothAdapter.ERROR)
+                    if (state == android.bluetooth.BluetoothAdapter.STATE_ON) {
+                        Log.i(TAG, "Bluetooth turned back ON -> restarting BLE Mesh Advertising & Scanning")
+                        serviceScope.launch {
+                            delay(1000)
+                            connectionManager.disableTransport()
+                            this@BluetoothMeshService.isActive = false
+                            startServices()
+                            try { peerManager.refreshPeerList() } catch (_: Exception) { }
+                        }
+                    } else if (state == android.bluetooth.BluetoothAdapter.STATE_OFF) {
+                        Log.i(TAG, "Bluetooth turned OFF -> stopping active BLE services")
+                        this@BluetoothMeshService.isActive = false
+                        connectionManager.disableTransport()
+                    }
+                }
+            }
+        }
+        try {
+            val filter = android.content.IntentFilter(android.bluetooth.BluetoothAdapter.ACTION_STATE_CHANGED)
+            context.registerReceiver(bluetoothStateReceiver, filter)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to register Bluetooth state receiver: ${e.message}")
+        }
+    }
+
+    private fun unregisterBluetoothStateReceiver() {
+        bluetoothStateReceiver?.let {
+            try { context.unregisterReceiver(it) } catch (_: Exception) {}
+            bluetoothStateReceiver = null
         }
     }
 
@@ -1206,6 +1277,27 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
         sendNoisePayloadToPeer(payload, peerID, "verify response")
     }
 
+    fun sendAttestationToPeer(peerID: String) {
+        try {
+            val identityManager = com.bitchat.android.identity.IdentityManager(context)
+            val email = identityManager.getSavedGoogleEmail()
+            if (email.isNullOrBlank()) return
+            val cahHex = identityManager.getAttestationCertificateHex() ?: ""
+            val json = org.json.JSONObject().apply {
+                put("google_email", email.trim())
+                put("cah_hex", cahHex)
+                put("timestamp", System.currentTimeMillis())
+            }.toString()
+            val payload = NoisePayload(
+                type = NoisePayloadType.ATTESTATION_EXCHANGE,
+                data = json.toByteArray(Charsets.UTF_8)
+            )
+            sendNoisePayloadToPeer(payload, peerID, "attestation exchange")
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to send attestation to $peerID: ${e.message}")
+        }
+    }
+
     private fun sendNoisePayloadToPeer(payload: NoisePayload, recipientPeerID: String, label: String) {
         serviceScope.launch {
             try {
@@ -1250,8 +1342,12 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
                 return@launch
             }
             
-            // Create iOS-compatible IdentityAnnouncement with TLV encoding
-            val announcement = IdentityAnnouncement.forLocalPeer(nickname, staticKey, signingKey)
+            val nostrPub: ByteArray? = try {
+                val pubHex = com.bitchat.android.nostr.NostrIdentityBridge.getCurrentNostrIdentity(context)?.publicKeyHex
+                if (pubHex != null) ContactIdentityResolver.bytesFromHex(pubHex) else null
+            } catch (_: Exception) { null }
+            // Create iOS-compatible IdentityAnnouncement with TLV encoding (plus optional Nostr pubkey)
+            val announcement = IdentityAnnouncement.forLocalPeer(nickname, staticKey, signingKey, nostrPub)
             var tlvPayload = announcement.encode()
             if (tlvPayload == null) {
                 Log.e(TAG, "Failed to encode announcement as TLV")
@@ -1293,8 +1389,8 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
     /**
      * Send announcement to specific peer with TLV-encoded identity announcement - exactly like iOS
      */
-    fun sendAnnouncementToPeer(peerID: String) {
-        if (peerManager.hasAnnouncedToPeer(peerID)) return
+    fun sendAnnouncementToPeer(peerID: String, force: Boolean = false) {
+        if (!force && peerManager.hasAnnouncedToPeer(peerID)) return
         
         val nickname = try { com.bitchat.android.services.NicknameProvider.getNickname(context, myPeerID) } catch (_: Exception) { myPeerID }
         
@@ -1312,8 +1408,12 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
             return
         }
         
-        // Create iOS-compatible IdentityAnnouncement with TLV encoding
-        val announcement = IdentityAnnouncement.forLocalPeer(nickname, staticKey, signingKey)
+        val nostrPub: ByteArray? = try {
+            val pubHex = com.bitchat.android.nostr.NostrIdentityBridge.getCurrentNostrIdentity(context)?.publicKeyHex
+            if (pubHex != null) ContactIdentityResolver.bytesFromHex(pubHex) else null
+        } catch (_: Exception) { null }
+        // Create iOS-compatible IdentityAnnouncement with TLV encoding (plus optional Nostr pubkey)
+        val announcement = IdentityAnnouncement.forLocalPeer(nickname, staticKey, signingKey, nostrPub)
         var tlvPayload = announcement.encode()
         if (tlvPayload == null) {
             Log.e(TAG, "Failed to encode peer announcement as TLV")

@@ -78,18 +78,22 @@ class NostrTransport(
                     com.bitchat.android.favorites.FavoritesPersistenceService.shared
                         .findPeerIDForNostrPubkey(recipientNostrPubkey)
                 } catch (_: Exception) { null }
-                if (recipientPeerIDForEmbed.isNullOrBlank()) {
-                    Log.e(TAG, "NostrTransport: no peerID stored for recipient npub; cannot embed PM")
-                    return@launch
+
+                val embedded = if (!recipientPeerIDForEmbed.isNullOrBlank()) {
+                    NostrEmbeddedBitChat.encodePMForNostr(
+                        content = content,
+                        messageID = messageID,
+                        recipientPeerID = recipientPeerIDForEmbed,
+                        senderPeerID = senderPeerID
+                    )
+                } else {
+                    NostrEmbeddedBitChat.encodePMForNostrNoRecipient(
+                        content = content,
+                        messageID = messageID,
+                        senderPeerID = senderPeerID
+                    )
                 }
-                val embedded = NostrEmbeddedBitChat.encodePMForNostr(
-                    content = content,
-                    messageID = messageID,
-                    recipientPeerID = recipientPeerIDForEmbed,
-                    senderPeerID = senderPeerID
-                )
-                
-                
+
                 if (embedded == null) {
                     Log.e(TAG, "NostrTransport: failed to embed PM packet")
                     return@launch
@@ -102,12 +106,25 @@ class NostrTransport(
                 )
                 
                 giftWraps.forEach { event ->
-                    NostrRelayManager.registerPendingGiftWrap(event.id)
+                    NostrRelayManager.registerPendingGiftWrap(event.id, messageID)
                     NostrRelayManager.getInstance(context).sendEvent(event)
+                }
+                if (messageID != null) {
+                    com.bitchat.android.services.MessageRoutingLogTracker.log(
+                        messageID,
+                        "Published NIP-17 Gift Wrap (${giftWraps.firstOrNull()?.id?.take(8)}...) to Nostr relays"
+                    )
                 }
 
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to send private message via Nostr: ${e.message}")
+                if (messageID != null) {
+                    com.bitchat.android.services.MessageRoutingLogTracker.log(
+                        messageID,
+                        "Nostr dispatch failed: ${e.message}",
+                        isError = true
+                    )
+                }
             }
         }
     }
@@ -176,7 +193,7 @@ class NostrTransport(
                 )
                 
                 giftWraps.forEach { event ->
-                    NostrRelayManager.registerPendingGiftWrap(event.id)
+                    NostrRelayManager.registerPendingGiftWrap(event.id, item.receipt.originalMessageID)
                     NostrRelayManager.getInstance(context).sendEvent(event)
                 }
 
@@ -431,6 +448,12 @@ class NostrTransport(
      */
     private fun resolveNostrPublicKey(peerID: String): String? {
         try {
+            if (GeohashAliasRegistry.contains(peerID)) {
+                GeohashAliasRegistry.get(peerID)?.let { return it }
+            }
+
+            ContactIdentityResolver.nostrPubkeyHex(peerID)?.let { return it }
+
             ContactDirectory.resolve(peerID).nostrPubkey?.let { return it }
 
             com.bitchat.android.favorites.FavoritesPersistenceService.shared.findNostrPubkeyForPeerID(peerID)?.let { return it }

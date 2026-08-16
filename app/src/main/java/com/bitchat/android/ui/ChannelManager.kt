@@ -210,6 +210,24 @@ class ChannelManager(
     fun isChannelCreator(channel: String, peerID: String): Boolean {
         return dataManager.isChannelCreator(channel, peerID)
     }
+
+    fun getChannelCreator(channel: String): String? {
+        val channelTag = if (channel.startsWith("#")) channel else "#$channel"
+        return dataManager.channelCreators[channelTag] ?: dataManager.channelCreators[channel]
+    }
+
+    fun getChannelMembers(channel: String): Set<String> {
+        val channelTag = if (channel.startsWith("#")) channel else "#$channel"
+        return dataManager.channelMembers[channelTag] ?: dataManager.channelMembers[channel] ?: emptySet()
+    }
+
+    fun kickMember(channel: String, memberID: String, myPeerID: String): Boolean {
+        val channelTag = if (channel.startsWith("#")) channel else "#$channel"
+        if (!isChannelCreator(channelTag, myPeerID)) return false
+
+        dataManager.removeChannelMember(channelTag, memberID)
+        return true
+    }
     
     fun getJoinedChannelsList(): List<String> {
         return state.getJoinedChannelsValue().toList().sorted()

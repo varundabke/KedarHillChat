@@ -10,8 +10,15 @@ object AppConstants {
     val MESSAGE_TTL_HOPS: UByte = 7u     // Default TTL for regular packets
     val SYNC_TTL_HOPS: UByte = 0u        // TTL for neighbor-only sync packets
 
+    enum class MeshDiscoveryMode(val title: String, val description: String) {
+        KEDAR_ONLY("Kedar Only", "Private & stealth. Only discoverable by other Kedar Hill Chat users."),
+        COMBINED("Combined (Dual)", "Scans both Kedar Hill and open Bitchat networks. Highest connectivity."),
+        BITCHAT_ONLY("Standard Bitchat", "Open public Bitchat mesh network.")
+    }
+
     object Mesh {
-        // Peer lifecycle
+        // Peer management constants
+        const val PEER_TIMEOUT_MS: Long = 60_000L
         const val STALE_PEER_TIMEOUT_MS: Long = 180_000L // 3 minutes
         const val PEER_CLEANUP_INTERVAL_MS: Long = 60_000L
         const val PEER_DISCONNECT_GRACE_MS: Long = 10_000L
@@ -24,9 +31,23 @@ object AppConstants {
         const val BROADCAST_CLEANUP_DELAY_MS: Long = 500L
 
         object Gatt {
-            val SERVICE_UUID: UUID = UUID.fromString("F47B5E2D-4A9E-4C5A-9B3F-8E1D2C3A4B5C")
+            val KEDAR_SERVICE_UUID: UUID = UUID.fromString("7B5E2D01-4A9E-4C5A-9B3F-8E1D2C3A4B5C")
+            val BITCHAT_SERVICE_UUID: UUID = UUID.fromString("F47B5E2D-4A9E-4C5A-9B3F-8E1D2C3A4B5C")
+            val SERVICE_UUID: UUID = KEDAR_SERVICE_UUID
+            val ALL_SERVICE_UUIDS: List<UUID> = listOf(KEDAR_SERVICE_UUID, BITCHAT_SERVICE_UUID)
             val CHARACTERISTIC_UUID: UUID = UUID.fromString("A1B2C3D4-E5F6-4A5B-8C9D-0E1F2A3B4C5D")
             val DESCRIPTOR_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+
+            fun getActiveScanUuids(mode: MeshDiscoveryMode): List<UUID> = when (mode) {
+                MeshDiscoveryMode.KEDAR_ONLY -> listOf(KEDAR_SERVICE_UUID)
+                MeshDiscoveryMode.BITCHAT_ONLY -> listOf(BITCHAT_SERVICE_UUID)
+                MeshDiscoveryMode.COMBINED -> listOf(KEDAR_SERVICE_UUID, BITCHAT_SERVICE_UUID)
+            }
+
+            fun getPrimaryAdvertiseUuid(mode: MeshDiscoveryMode): UUID = when (mode) {
+                MeshDiscoveryMode.KEDAR_ONLY, MeshDiscoveryMode.COMBINED -> KEDAR_SERVICE_UUID
+                MeshDiscoveryMode.BITCHAT_ONLY -> BITCHAT_SERVICE_UUID
+            }
         }
     }
 

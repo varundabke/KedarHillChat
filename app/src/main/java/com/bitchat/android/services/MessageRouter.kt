@@ -26,6 +26,8 @@ class MessageRouter private constructor(
 ) {
     enum class RouteResult {
         MESH,
+        WIFI_LAN,
+        WIFI_AWARE,
         NOSTR,
         QUEUED,
         DROPPED
@@ -120,33 +122,105 @@ class MessageRouter private constructor(
         val resolution = ContactDirectory.resolve(toPeerID)
         val conversationID = resolution.conversationID
         val meshTarget = resolution.meshPeerID ?: toPeerID.takeIf { ContactIdentityResolver.isMeshPeerId(it) }
-        val nostrTarget = resolution.noiseKeyHex ?: toPeerID
+        val nostrTarget = resolution.nostrPubkey
+            ?: runCatching { com.bitchat.android.favorites.FavoritesPersistenceService.shared.findNostrPubkeyForPeerID(toPeerID) }.getOrNull()
+            ?: com.bitchat.android.nostr.GeohashAliasRegistry.get(toPeerID)
+            ?: recipientNickname?.let { com.bitchat.android.nostr.GeohashAliasRegistry.get(it) }
+            ?: toPeerID.takeIf { ContactIdentityResolver.nostrPubkeyHex(it) != null }
 
-        if (com.bitchat.android.nostr.GeohashAliasRegistry.contains(toPeerID)) {
-            Log.d(TAG, "Routing PM via Nostr (geohash) to alias ${toPeerID.take(12)}… id=${messageID.take(8)}…")
-            val recipientHex = com.bitchat.android.nostr.GeohashAliasRegistry.get(toPeerID)
-            if (recipientHex != null) {
-                val sourceGeohash = com.bitchat.android.nostr.GeohashConversationRegistry.get(toPeerID)
-                nostr.sendPrivateMessageGeohash(content, recipientHex, messageID, sourceGeohash)
+        val isBtOn = isBluetoothAdapterEnabled()
+        val hasDiscoveredPeer = meshTarget != null && (isReady(mesh, meshTarget) || isConnected(mesh, meshTarget) || mesh.getPeerInfo(meshTarget) != null || mesh.getPeerNicknames().containsKey(meshTarget))
+        val targetID = meshTarget ?: toPeerID
+        val wifiLan = com.bitchat.android.net.WifiLanMeshService.getInstance(context)
+        val wifiDirect = com.bitchat.android.net.WifiDirectMeshService.getInstance(context)
+
+        if (meshTarget != null && isBtOn && hasDiscoveredPeer) {
+            val hasSession = mesh.hasEstablishedSession(meshTarget)
+            if (hasSession) {
+                Log.i("TRANSPORT_CHECK", ">>> SENT VIA MESH to $meshTarget msg_id=${messageID.take(8)} <<<")
+                MessageRoutingLogTracker.log(messageID, "Sent directly via BLE Mesh to $meshTarget (Noise encrypted)")
+                mesh.sendPrivateMessage(content, meshTarget, recipientNickname, messageID)
+                return RouteResult.MESH
+            } else {
+                Log.i("TRANSPORT_CHECK", ">>> MESH PEER DISCOVERED ($meshTarget) - ENQUEUEING & INITIATING HANDSHAKE msg_id=${messageID.take(8)} <<<")
+                MessageRoutingLogTracker.log(messageID, "BLE peer discovered ($meshTarget). Initiating Noise handshake...")
+                enqueue(conversationID, QueuedMessage(content, recipientNickname, messageID, clock()))
+                mesh.initiateNoiseHandshake(meshTarget)
+                kickHandshake(conversationID, meshTarget, immediate = true)
+                return RouteResult.MESH
+            }
+        } else if (wifiLan.hasPeer(targetID)) {
+            val sent = wifiLan.sendPrivateMessage(content, targetID, recipientNickname, messageID)
+            if (sent) {
+                Log.i("TRANSPORT_CHECK", ">>> SENT VIA LOCAL WIFI LAN (ROUTER) to $targetID msg_id=${messageID.take(8)} <<<")
+                MessageRoutingLogTracker.log(messageID, "Routing directly via Local Wi-Fi LAN (Router / mDNS)...")
+                return RouteResult.WIFI_LAN
+            }
+            // If LAN failed, proceed to Wi-Fi Direct or Nostr
+            MessageRoutingLogTracker.log(messageID, "Local Wi-Fi LAN send failed. Falling back to next transport...")
+            if (wifiDirect.hasPeer(targetID)) {
+                val directSent = wifiDirect.sendPrivateMessage(content, targetID, recipientNickname, messageID)
+                if (directSent) {
+                    Log.i("TRANSPORT_CHECK", ">>> SENT VIA WI-FI DIRECT to $targetID msg_id=${messageID.take(8)} <<<")
+                    MessageRoutingLogTracker.log(messageID, "Routing directly via Wi-Fi Direct (P2P)...")
+                    return RouteResult.WIFI_AWARE
+                }
+            }
+            if (nostrTarget != null && canSendViaNostr(nostrTarget) && ContactIdentityResolver.nostrPubkeyHex(nostrTarget) != null) {
+                Log.i("TRANSPORT_CHECK", ">>> LAN FAILED - FALLING BACK TO NOSTR to $nostrTarget msg_id=${messageID.take(8)} <<<")
+                nostr.sendPrivateMessage(content, nostrTarget, recipientNickname, messageID)
                 return RouteResult.NOSTR
             }
             return RouteResult.DROPPED
-        }
-
-        val hasMesh = meshTarget?.let { isConnected(mesh, it) } == true
-        if (meshTarget != null && isReady(mesh, meshTarget)) {
-            Log.d(TAG, "Routing PM via mesh to ${meshTarget} msg_id=${messageID.take(8)}…")
-            mesh.sendPrivateMessage(content, meshTarget, recipientNickname, messageID)
-            return RouteResult.MESH
-        } else if (canSendViaNostr(nostrTarget)) {
-            Log.d(TAG, "Routing PM via Nostr to ${conversationID.take(32)}… msg_id=${messageID.take(8)}…")
+        } else if (wifiDirect.hasPeer(targetID)) {
+            val directSent = wifiDirect.sendPrivateMessage(content, targetID, recipientNickname, messageID)
+            if (directSent) {
+                Log.i("TRANSPORT_CHECK", ">>> SENT VIA WI-FI DIRECT to $targetID msg_id=${messageID.take(8)} <<<")
+                MessageRoutingLogTracker.log(messageID, "Routing directly via Wi-Fi Direct (P2P)...")
+                return RouteResult.WIFI_AWARE
+            }
+            MessageRoutingLogTracker.log(messageID, "Wi-Fi Direct send failed. Falling back to Nostr relays...")
+            if (nostrTarget != null && canSendViaNostr(nostrTarget) && ContactIdentityResolver.nostrPubkeyHex(nostrTarget) != null) {
+                Log.i("TRANSPORT_CHECK", ">>> WI-FI DIRECT FAILED - FALLING BACK TO NOSTR to $nostrTarget msg_id=${messageID.take(8)} <<<")
+                nostr.sendPrivateMessage(content, nostrTarget, recipientNickname, messageID)
+                return RouteResult.NOSTR
+            }
+            return RouteResult.DROPPED
+        } else if (nostrTarget != null && canSendViaNostr(nostrTarget) && ContactIdentityResolver.nostrPubkeyHex(nostrTarget) != null) {
+            Log.i("TRANSPORT_CHECK", ">>> PEER NOT ON BLE/LAN MESH - SENT VIA NOSTR to $nostrTarget msg_id=${messageID.take(8)} <<<")
+            MessageRoutingLogTracker.log(messageID, "BLE/LAN peer not in local range. Routing via Nostr internet relays...")
             nostr.sendPrivateMessage(content, nostrTarget, recipientNickname, messageID)
             return RouteResult.NOSTR
+        } else if (isBtOn) {
+            // BLE is on but no Nostr mapping exists; queue for BLE mesh discovery
+            Log.i("TRANSPORT_CHECK", ">>> BLUETOOTH ACTIVE - QUEUING PM FOR MESH DISCOVERY (${conversationID.take(16)}) msg_id=${messageID.take(8)} <<<")
+            MessageRoutingLogTracker.log(messageID, "BLE peer not currently discovered. Enqueued in BLE Store-and-Forward Outbox...")
+            enqueue(conversationID, QueuedMessage(content, recipientNickname, messageID, clock()))
+            if (meshTarget != null) {
+                MessageRoutingLogTracker.log(messageID, "Initiating handshake with target $meshTarget")
+                mesh.initiateNoiseHandshake(meshTarget)
+                kickHandshake(conversationID, meshTarget, immediate = true)
+            }
+            return RouteResult.QUEUED
         } else {
+            val sourceGeohash = com.bitchat.android.nostr.GeohashConversationRegistry.get(toPeerID)
+            if (sourceGeohash != null && com.bitchat.android.nostr.GeohashAliasRegistry.contains(toPeerID)) {
+                Log.d(TAG, "Routing PM via Nostr (geohash) to alias ${toPeerID.take(12)}… id=${messageID.take(8)}…")
+                val recipientHex = com.bitchat.android.nostr.GeohashAliasRegistry.get(toPeerID)
+                if (recipientHex != null) {
+                    MessageRoutingLogTracker.log(messageID, "Dispatching via Nostr Geohash relays ($sourceGeohash)")
+                    nostr.sendPrivateMessageGeohash(content, recipientHex, messageID, sourceGeohash)
+                    return RouteResult.NOSTR
+                }
+                MessageRoutingLogTracker.log(messageID, "Error: Geohash recipient alias could not be resolved", isError = true)
+                return RouteResult.DROPPED
+            }
+
             Log.d(TAG, "Queued PM for ${conversationID} (no mesh, no Nostr mapping) msg_id=${messageID.take(8)}…")
+            MessageRoutingLogTracker.log(messageID, "Enqueued in Outbox (waiting for peer route)")
             enqueue(conversationID, QueuedMessage(content, recipientNickname, messageID, clock()))
             Log.d(TAG, "Initiating noise handshake after queueing PM for ${conversationID.take(16)}…")
-            if (hasMesh) meshTarget?.let { kickHandshake(conversationID, it, immediate = true) }
+            if (meshTarget != null) kickHandshake(conversationID, meshTarget, immediate = true)
             return RouteResult.QUEUED
         }
     }
@@ -194,34 +268,55 @@ class MessageRouter private constructor(
         }
     }
 
-    // Flush any queued messages for a specific peerID.
-    // All outbox mutations happen under the router monitor so a concurrent enqueue cannot
-    // be lost between the empty check and the map removal.
+    // Flush any queued messages for a specific peerID or all active outbox entries
     @Synchronized
     fun flushOutboxFor(peerID: String) {
         val conversationID = ContactDirectory.canonicalConversationId(peerID)
-        val queued = outbox[conversationID] ?: outbox[peerID] ?: return
-        if (queued.isEmpty()) return
-        Log.d(TAG, "Flushing outbox for ${conversationID.take(16)}… count=${queued.size}")
-        val iterator = queued.iterator()
-        while (iterator.hasNext()) {
-            val entry = iterator.next()
-            val resolution = ContactDirectory.resolve(conversationID)
-            val meshTarget = resolution.meshPeerID
-            val nostrTarget = resolution.noiseKeyHex ?: conversationID
-            if (meshTarget != null && isReady(mesh, meshTarget)) {
-                mesh.sendPrivateMessage(entry.content, meshTarget, entry.nickname, entry.messageID)
-                iterator.remove()
-            } else if (canSendViaNostr(nostrTarget)) {
-                nostr.sendPrivateMessage(entry.content, nostrTarget, entry.nickname, entry.messageID)
-                iterator.remove()
+        val keysToFlush = mutableSetOf(conversationID, peerID)
+        outbox.keys.forEach { convKey ->
+            val res = ContactDirectory.resolve(convKey)
+            if (res.meshPeerID == peerID || res.conversationID == conversationID || convKey.contains(peerID)) {
+                keysToFlush.add(convKey)
             }
         }
-        if (queued.isEmpty()) {
-            outbox.remove(conversationID, queued)
-            outbox.remove(peerID, queued)
-            retryState.remove(conversationID)
-            retryState.remove(peerID)
+
+        for (targetKey in keysToFlush) {
+            val queued = outbox[targetKey] ?: continue
+            if (queued.isEmpty()) continue
+            Log.d(TAG, "Flushing outbox for ${targetKey.take(16)}… count=${queued.size}")
+            val iterator = queued.iterator()
+            while (iterator.hasNext()) {
+                val entry = iterator.next()
+                val resolution = ContactDirectory.resolve(targetKey)
+                val meshTarget = resolution.meshPeerID ?: peerID.takeIf { isConnected(mesh, it) || mesh.getPeerInfo(it) != null || mesh.getPeerNicknames().containsKey(it) }
+                val nostrTarget = resolution.nostrPubkey
+                    ?: runCatching { com.bitchat.android.favorites.FavoritesPersistenceService.shared.findNostrPubkeyForPeerID(targetKey) }.getOrNull()
+                    ?: com.bitchat.android.nostr.GeohashAliasRegistry.get(targetKey)
+                    ?: entry.nickname?.let { com.bitchat.android.nostr.GeohashAliasRegistry.get(it) }
+                val isMeshLive = meshTarget != null && (isReady(mesh, meshTarget) || isConnected(mesh, meshTarget) || mesh.getPeerInfo(meshTarget) != null || mesh.getPeerNicknames().containsKey(meshTarget))
+                val timeEnqueued = clock() - entry.enqueuedAtMs
+                val isHandshakeTimedOut = timeEnqueued >= 5000L
+
+                if (meshTarget != null && isReady(mesh, meshTarget)) {
+                    Log.i("TRANSPORT_CHECK", ">>> FLUSHING OUTBOX VIA MESH to $meshTarget msg_id=${entry.messageID.take(8)} <<<")
+                    MessageRoutingLogTracker.log(entry.messageID, "Flushing outbox: Sent via BLE Mesh to $meshTarget (Noise encrypted)")
+                    mesh.sendPrivateMessage(entry.content, meshTarget, entry.nickname, entry.messageID)
+                    iterator.remove()
+                } else if (nostrTarget != null && canSendViaNostr(nostrTarget) && ContactIdentityResolver.nostrPubkeyHex(nostrTarget) != null && (!isBluetoothAdapterEnabled() || !isMeshLive || isHandshakeTimedOut)) {
+                    Log.i("TRANSPORT_CHECK", ">>> FLUSHING OUTBOX VIA NOSTR to $nostrTarget (BLE unavailable or timed out) msg_id=${entry.messageID.take(8)} <<<")
+                    val reason = if (!isBluetoothAdapterEnabled()) "BLE disabled" else if (!isMeshLive) "BLE peer not in range" else "BLE handshake timed out (${timeEnqueued / 1000}s)"
+                    MessageRoutingLogTracker.log(entry.messageID, "$reason. Dispatching via Nostr internet relays...")
+                    nostr.sendPrivateMessage(entry.content, nostrTarget, entry.nickname, entry.messageID)
+                    iterator.remove()
+                } else if (meshTarget != null && !mesh.hasEstablishedSession(meshTarget) && isMeshLive) {
+                    MessageRoutingLogTracker.log(entry.messageID, "BLE peer detected ($meshTarget). Initiating Noise handshake...")
+                    mesh.initiateNoiseHandshake(meshTarget)
+                }
+            }
+            if (queued.isEmpty()) {
+                outbox.remove(targetKey)
+                retryState.remove(targetKey)
+            }
         }
     }
 
@@ -342,25 +437,25 @@ class MessageRouter private constructor(
 
     private fun canSendViaNostr(peerID: String): Boolean {
         return try {
-            val resolution = ContactDirectory.resolve(peerID)
-            if (resolution.isMutualFavorite && resolution.nostrPubkey != null) return true
-            val target = resolution.noiseKeyHex ?: peerID
-            if (ContactIdentityResolver.isNoiseKeyHex(target)) {
-                val noiseKey = ContactIdentityResolver.bytesFromHex(target) ?: return false
-                val fav = com.bitchat.android.favorites.FavoritesPersistenceService.shared.getFavoriteStatus(noiseKey)
-                fav?.isMutual == true && fav.peerNostrPublicKey != null
-            } else if (ContactIdentityResolver.isMeshPeerId(target)) {
-                val fav = com.bitchat.android.favorites.FavoritesPersistenceService.shared.getFavoriteStatus(target)
-                fav?.isMutual == true && fav.peerNostrPublicKey != null
-            } else {
-                false
-            }
+            val pubHex = ContactIdentityResolver.nostrPubkeyHex(peerID)
+                ?: ContactDirectory.resolve(peerID).nostrPubkey
+                ?: com.bitchat.android.favorites.FavoritesPersistenceService.shared.findNostrPubkeyForPeerID(peerID)
+                ?: com.bitchat.android.nostr.GeohashAliasRegistry.get(peerID)
+            pubHex != null && ContactIdentityResolver.nostrPubkeyHex(pubHex) != null
         } catch (_: Exception) { false }
+    }
+
+    private fun isBluetoothAdapterEnabled(): Boolean {
+        return try {
+            android.bluetooth.BluetoothAdapter.getDefaultAdapter()?.isEnabled == true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun isConnected(service: MeshService, peerID: String): Boolean {
         return try {
-            service.getPeerInfo(peerID)?.isConnected == true
+            isBluetoothAdapterEnabled() && service.getPeerInfo(peerID)?.isConnected == true
         } catch (_: Exception) {
             false
         }
@@ -368,7 +463,8 @@ class MessageRouter private constructor(
 
     private fun isReady(service: MeshService, peerID: String): Boolean {
         return try {
-            service.getPeerInfo(peerID)?.isConnected == true &&
+            isBluetoothAdapterEnabled() &&
+                service.getPeerInfo(peerID)?.isConnected == true &&
                 service.hasEstablishedSession(peerID)
         } catch (_: Exception) {
             false

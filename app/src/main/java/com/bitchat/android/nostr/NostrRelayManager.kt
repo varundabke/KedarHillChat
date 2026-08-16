@@ -40,12 +40,12 @@ class NostrRelayManager private constructor() {
             return shared
         }
 
-        // Default relay list (same as iOS)
+        // Default relay list for reliable DM Gift Wrap (NIP-17 / Kind 1059) delivery
         private val DEFAULT_RELAYS = listOf(
             "wss://relay.damus.io",
+            "wss://nos.lol",
             "wss://relay.primal.net",
-            "wss://offchain.pub",
-            "wss://nostr21.com"
+            "wss://relay.snort.social"
         )
         
         // Exponential backoff configuration (same as iOS)
@@ -56,9 +56,13 @@ class NostrRelayManager private constructor() {
         
         // Track gift-wraps we initiated for logging
         private val pendingGiftWrapIDs = ConcurrentHashMap.newKeySet<String>()
+        private val pendingGiftWrapMsgMap = ConcurrentHashMap<String, String>()
         
-        fun registerPendingGiftWrap(id: String) {
+        fun registerPendingGiftWrap(id: String, messageId: String? = null) {
             pendingGiftWrapIDs.add(id)
+            if (messageId != null) {
+                pendingGiftWrapMsgMap[id] = messageId
+            }
         }
 
         fun defaultRelays(): List<String> = DEFAULT_RELAYS
@@ -378,8 +382,8 @@ class NostrRelayManager private constructor() {
             val defaultRelayUrls = listOf(
                 "wss://relay.damus.io",
                 "wss://relay.primal.net",
-                "wss://offchain.pub",
-                "wss://nostr21.com"
+                "wss://nos.lol",
+                "wss://relay.snort.social"
             )
             relaysList.addAll(defaultRelayUrls.map { Relay(it) })
             nonLiveRelayUrls.addAll(defaultRelayUrls)
@@ -964,15 +968,67 @@ class NostrRelayManager private constructor() {
                 }
 
                 is NostrResponse.Ok -> {
-                    val wasGiftWrap = pendingGiftWrapIDs.remove(response.eventId)
+                    val wasGiftWrap = pendingGiftWrapIDs.contains(response.eventId)
+                    val associatedMsgId = pendingGiftWrapMsgMap[response.eventId]
+                    val cleanRelay = relayUrl.removePrefix("wss://").removePrefix("ws://")
                     if (!response.accepted) {
                         val level = if (wasGiftWrap) Log.WARN else Log.ERROR
-                        Log.println(level, TAG, "Event rejected by relay: ${response.message ?: "no reason"}")
+                        val reason = response.message ?: "no reason"
+                        Log.println(level, TAG, "Event rejected by relay: $reason")
+                        if (associatedMsgId != null) {
+                            com.bitchat.android.services.MessageRoutingLogTracker.log(
+                                associatedMsgId,
+                                "Relay $cleanRelay rejected: $reason",
+                                isError = true
+                            )
+                        }
+                    } else {
+                        if (associatedMsgId != null) {
+                            com.bitchat.android.services.MessageRoutingLogTracker.log(
+                                associatedMsgId,
+                                "Relay $cleanRelay accepted event ✅"
+                            )
+                        }
                     }
                 }
 
                 is NostrResponse.Notice -> {
                     // No action needed
+                }
+
+                is NostrResponse.Auth -> {
+                    Log.i(TAG, "🔑 Received NIP-42 AUTH challenge from relay $relayUrl: ${response.challenge}")
+                    try {
+                        val context = appContext
+                        if (context != null) {
+                            val identityManager = com.bitchat.android.identity.IdentityManager(context)
+                            val identity = NostrIdentityBridge.getCurrentNostrIdentity(context)
+                            val cahHex = identityManager.getAttestationCertificateHex() ?: ""
+                            
+                            if (identity != null && identity.privateKeyHex != null) {
+                                val authTags = listOf(
+                                    listOf("challenge", response.challenge),
+                                    listOf("relay", relayUrl),
+                                    listOf("attestation", cahHex)
+                                )
+                                val authEvent = NostrEvent(
+                                    pubkey = identity.publicKeyHex,
+                                    createdAt = (System.currentTimeMillis() / 1000).toInt(),
+                                    kind = 22242,
+                                    tags = authTags,
+                                    content = ""
+                                ).sign(identity.privateKeyHex)
+
+                                val webSocket = connections[relayUrl]
+                                if (webSocket != null) {
+                                    sendToRelay(authEvent, webSocket, relayUrl)
+                                    Log.i(TAG, "✅ Transmitted NIP-42 AUTH event with Server Attestation badge to $relayUrl")
+                                }
+                            }
+                        }
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Failed to respond to NIP-42 AUTH: ${e.message}")
+                    }
                 }
 
                 is NostrResponse.Unknown -> {
@@ -1032,25 +1088,20 @@ class NostrRelayManager private constructor() {
             return
         }
         
-        // Implement exponential backoff for non-DNS errors
+        // Implement exponential backoff for non-DNS errors with continuous retry
         val relay = relaysList.find { it.url == relayUrl } ?: return
         relay.reconnectAttempts++
         
-        // Stop attempting after max attempts
-        if (relay.reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
-            Log.w(TAG, "Max Nostr relay reconnection attempts reached")
-            return
-        }
-        
-        // Calculate backoff interval
+        // Calculate backoff interval with cap (max 30 seconds for background reconnection)
+        val cappedAttempts = relay.reconnectAttempts.coerceAtMost(10)
         val backoffInterval = min(
-            INITIAL_BACKOFF_INTERVAL * BACKOFF_MULTIPLIER.pow(relay.reconnectAttempts - 1.0),
-            MAX_BACKOFF_INTERVAL.toDouble()
+            INITIAL_BACKOFF_INTERVAL * BACKOFF_MULTIPLIER.pow(cappedAttempts - 1.0),
+            30_000.0 // Cap at 30 seconds max retry delay so it retries continuously
         ).toLong()
         
         relay.nextReconnectTime = System.currentTimeMillis() + backoffInterval
         
-        Log.d(TAG, "Scheduling Nostr relay reconnection")
+        Log.d(TAG, "Scheduling Nostr relay reconnection for $relayUrl in ${backoffInterval}ms (attempt ${relay.reconnectAttempts})")
         
         reconnectJobs.remove(relayUrl)?.cancel()
         val reconnectJob = scope.launch {
@@ -1065,6 +1116,21 @@ class NostrRelayManager private constructor() {
         reconnectJob.invokeOnCompletion {
             reconnectJobs.remove(relayUrl, reconnectJob)
         }
+    }
+
+    /**
+     * Resets reconnect attempt counters and triggers immediate connection to all configured relays.
+     */
+    fun reconnectAll() {
+        Log.i(TAG, "reconnectAll triggered: resetting attempts and connecting to all configured relays")
+        relaysList.forEach { relay ->
+            if (!relay.isConnected) {
+                relay.reconnectAttempts = 0
+                relay.nextReconnectTime = null
+            }
+        }
+        updateRelaysList()
+        connect()
     }
     
     private fun updateRelayStatus(url: String, isConnected: Boolean, error: Throwable? = null) {

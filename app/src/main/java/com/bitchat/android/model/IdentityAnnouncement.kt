@@ -13,7 +13,8 @@ data class IdentityAnnouncement(
     val noisePublicKey: ByteArray,    // Noise static public key (Curve25519.KeyAgreement)
     val signingPublicKey: ByteArray,  // Ed25519 public key for signing
     val capabilities: PeerCapabilities? = null,
-    val unknownTLVs: List<UnknownAnnouncementTLV> = emptyList()
+    val unknownTLVs: List<UnknownAnnouncementTLV> = emptyList(),
+    val nostrPublicKey: ByteArray? = null // 32-byte Nostr public key for offline DMs
 ) : Parcelable {
 
     /**
@@ -22,8 +23,9 @@ data class IdentityAnnouncement(
     private enum class TLVType(val value: UByte) {
         NICKNAME(0x01u),
         NOISE_PUBLIC_KEY(0x02u),
-        SIGNING_PUBLIC_KEY(0x03u),  // NEW: Ed25519 signing public key
-        CAPABILITIES(0x05u);
+        SIGNING_PUBLIC_KEY(0x03u),  // Ed25519 signing public key
+        CAPABILITIES(0x05u),
+        NOSTR_PUBLIC_KEY(0x06u);     // Nostr 32-byte public key
         
         companion object {
             fun fromValue(value: UByte): TLVType? {
@@ -68,6 +70,15 @@ data class IdentityAnnouncement(
             result.addAll(capabilityBytes.toList())
         }
 
+        // Optional TLV for Nostr public key
+        nostrPublicKey?.let { nostrBytes ->
+            if (nostrBytes.size in 1..255) {
+                result.add(TLVType.NOSTR_PUBLIC_KEY.value.toByte())
+                result.add(nostrBytes.size.toByte())
+                result.addAll(nostrBytes.toList())
+            }
+        }
+
         // Preserve extensions this build does not understand. This includes
         // gossip TLV 0x04 when an announcement is decoded through this model.
         unknownTLVs.forEach { tlv ->
@@ -92,6 +103,7 @@ data class IdentityAnnouncement(
             var noisePublicKey: ByteArray? = null
             var signingPublicKey: ByteArray? = null
             var capabilities: PeerCapabilities? = null
+            var nostrPublicKey: ByteArray? = null
             val unknownTLVs = mutableListOf<UnknownAnnouncementTLV>()
             
             while (offset + 2 <= dataCopy.size) {
@@ -125,6 +137,9 @@ data class IdentityAnnouncement(
                     TLVType.CAPABILITIES -> {
                         capabilities = PeerCapabilities.decode(value)
                     }
+                    TLVType.NOSTR_PUBLIC_KEY -> {
+                        nostrPublicKey = value
+                    }
                     null -> {
                         // Retain unknown extensions so callers can forward or
                         // re-encode the announcement without erasing them.
@@ -135,7 +150,7 @@ data class IdentityAnnouncement(
             
             // All three fields are required
             return if (nickname != null && noisePublicKey != null && signingPublicKey != null) {
-                IdentityAnnouncement(nickname, noisePublicKey, signingPublicKey, capabilities, unknownTLVs)
+                IdentityAnnouncement(nickname, noisePublicKey, signingPublicKey, capabilities, unknownTLVs, nostrPublicKey)
             } else {
                 null
             }
@@ -145,12 +160,14 @@ data class IdentityAnnouncement(
         fun forLocalPeer(
             nickname: String,
             noisePublicKey: ByteArray,
-            signingPublicKey: ByteArray
+            signingPublicKey: ByteArray,
+            nostrPublicKey: ByteArray? = null
         ): IdentityAnnouncement = IdentityAnnouncement(
             nickname = nickname,
             noisePublicKey = noisePublicKey,
             signingPublicKey = signingPublicKey,
-            capabilities = PeerCapabilities.LOCAL_SUPPORTED
+            capabilities = PeerCapabilities.LOCAL_SUPPORTED,
+            nostrPublicKey = nostrPublicKey
         )
     }
     

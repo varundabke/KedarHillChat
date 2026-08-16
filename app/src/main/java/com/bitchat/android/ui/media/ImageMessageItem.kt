@@ -55,8 +55,20 @@ fun ImageMessageItem(
     val bubblesMode = bubbles
     val imageShape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp)
 
-    val context = LocalContext.current
-    val bmp = remember(path) { try { android.graphics.BitmapFactory.decodeFile(path) } catch (_: Exception) { null } }
+    val bmp = remember(path) {
+        try {
+            val file = java.io.File(path)
+            if (file.exists() && file.length() > 0) {
+                android.graphics.BitmapFactory.decodeFile(file.absolutePath)
+            } else {
+                val cleanBase64 = if (path.contains(",")) path.substringAfter(",") else path
+                val bytes = android.util.Base64.decode(cleanBase64, android.util.Base64.DEFAULT)
+                android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     // Collect all image paths from messages for swipe navigation
     val imagePaths = remember(messages) {

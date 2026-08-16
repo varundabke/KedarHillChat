@@ -1,5 +1,6 @@
 package com.bitchat.android.ui
 
+import kotlinx.coroutines.launch
 import android.os.Build
 import com.bitchat.android.ui.theme.BitchatFontFamily
 // [Goose] Bridge file share events to ViewModel via dispatcher is installed in ChatScreen composition
@@ -98,6 +99,12 @@ fun ChatScreen(viewModel: ChatViewModel) {
     var initialViewerIndex by remember { mutableStateOf(0) }
     var forceScrollToBottom by remember { mutableStateOf(false) }
     var isScrolledUp by remember { mutableStateOf(false) }
+    var showFindFriendsSheet by remember { mutableStateOf(false) }
+    var showPeerDebugInfoSheet by remember { mutableStateOf(false) }
+    var showRegistrationScreen by remember { mutableStateOf(false) }
+    var showBroadcastMeshTimeline by remember { mutableStateOf(false) }
+    var showGroupRosterSheet by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
     LaunchedEffect(selectedPrivatePeer) {
         messageText = TextFieldValue(
@@ -256,12 +263,34 @@ fun ChatScreen(viewModel: ChatViewModel) {
         else -> selectedLocationChannel !is com.bitchat.android.geohash.ChannelID.Location
     }
 
-    // Use WindowInsets to handle keyboard properly
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colorScheme.background) // Extend background to fill entire screen including status bar
-    ) {
+    if (!showBroadcastMeshTimeline && currentChannel == null && selectedLocationChannel is com.bitchat.android.geohash.ChannelID.Mesh) {
+        ConversationsInboxScreen(
+            viewModel = viewModel,
+            onOpenConversation = { peerID ->
+                viewModel.showPrivateChatSheet(peerID)
+                scope.launch {
+                    viewModel.startPrivateChat(peerID)
+                }
+            },
+            onOpenChannel = { channelName ->
+                viewModel.switchToChannel(channelName)
+            },
+            onOpenFindFriends = { showFindFriendsSheet = true },
+            onOpenMeshPeers = { viewModel.showMeshPeerList() },
+            onOpenPublicMesh = { showBroadcastMeshTimeline = true },
+            onOpenDebugInfo = { showPeerDebugInfoSheet = true },
+            onOpenRegistration = { showRegistrationScreen = true }
+        )
+    } else {
+        androidx.activity.compose.BackHandler(enabled = showBroadcastMeshTimeline && currentChannel == null && selectedLocationChannel is com.bitchat.android.geohash.ChannelID.Mesh) {
+            showBroadcastMeshTimeline = false
+        }
+        // Use WindowInsets to handle keyboard properly
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(colorScheme.background) // Extend background to fill entire screen including status bar
+        ) {
         val headerHeight = ChatHeaderHeight
         val statusBarHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
@@ -462,7 +491,9 @@ fun ChatScreen(viewModel: ChatViewModel) {
             onLocationNotesClick = {
                 nearbyNotesController.reveal()
                 showLocationNotesSheet = true
-            }
+            },
+            onFindFriendsClick = { showFindFriendsSheet = true },
+            onOpenGroupRoster = { showGroupRosterSheet = true }
         )
 
         // Scroll-to-bottom floating button
@@ -503,6 +534,7 @@ fun ChatScreen(viewModel: ChatViewModel) {
             }
         }
     }
+}
 
     // Full-screen image viewer - separate from other sheets to allow image browsing without navigation
     if (showFullScreenImageViewer) {
@@ -581,6 +613,143 @@ fun ChatScreen(viewModel: ChatViewModel) {
                 TextButton(onClick = { viewModel.cancelLegacyPrivateMedia(request.requestId) }) {
                     Text(stringResource(android.R.string.cancel))
                 }
+            }
+        )
+    }
+
+    if (showFindFriendsSheet) {
+        FindFriendsSheet(
+            onDismiss = { showFindFriendsSheet = false },
+            onStartPrivateDM = { trekker ->
+                showFindFriendsSheet = false
+                val nostrPubkey = trekker.nostrPubkey.trim().lowercase()
+                val blePubkey = trekker.blePubkey.trim().lowercase()
+                val email = trekker.googleEmail.trim()
+
+                // 1. Check if any currently discovered BLE mesh peer matches this user
+                val activeMeshPeers = (viewModel.peerNicknames.value.keys + viewModel.connectedPeers.value).distinct()
+                val matchedBlePeer = activeMeshPeers.firstOrNull { peerId ->
+                    val nick = viewModel.nicknameForPeer(peerId)
+                    nick?.equals(email, ignoreCase = true) == true ||
+                    peerId.equals(blePubkey.take(16), ignoreCase = true) ||
+                    (blePubkey.isNotEmpty() && blePubkey.startsWith(peerId, ignoreCase = true))
+                } ?: if (activeMeshPeers.size == 1) activeMeshPeers.first() else null
+
+                val blePeerId = if (blePubkey.isNotEmpty()) blePubkey.take(16) else null
+                val targetPeerId = matchedBlePeer
+                    ?: blePeerId
+                    ?: (if (nostrPubkey.isNotEmpty()) "nostr_${nostrPubkey.take(16)}" else email)
+
+                val noiseBytes = if (blePubkey.length >= 64) {
+                    try { com.bitchat.android.services.ContactIdentityResolver.bytesFromHex(blePubkey) } catch (_: Exception) { null }
+                } else null
+
+                // 2. Index in FavoritesPersistenceService & GeohashAliasRegistry
+                if (noiseBytes != null) {
+                    try {
+                        com.bitchat.android.favorites.FavoritesPersistenceService.shared.updateFavoriteStatus(
+                            noisePublicKey = noiseBytes,
+                            nickname = email,
+                            isFavorite = false
+                        )
+                        if (nostrPubkey.isNotEmpty()) {
+                            com.bitchat.android.favorites.FavoritesPersistenceService.shared.updateNostrPublicKey(
+                                noisePublicKey = noiseBytes,
+                                nostrPubkey = nostrPubkey
+                            )
+                        }
+                    } catch (_: Exception) { }
+                }
+
+                if (email.isNotEmpty()) {
+                    com.bitchat.android.nostr.GeohashAliasRegistry.putNickname(targetPeerId, email)
+                    if (blePeerId != null) {
+                        com.bitchat.android.nostr.GeohashAliasRegistry.putNickname(blePeerId, email)
+                        com.bitchat.android.favorites.FavoritesPersistenceService.shared.updateNostrPublicKeyForPeerID(blePeerId, nostrPubkey)
+                    }
+                    if (matchedBlePeer != null) {
+                        com.bitchat.android.nostr.GeohashAliasRegistry.putNickname(matchedBlePeer, email)
+                        com.bitchat.android.favorites.FavoritesPersistenceService.shared.updateNostrPublicKeyForPeerID(matchedBlePeer, nostrPubkey)
+                    }
+                    if (nostrPubkey.isNotEmpty()) {
+                        val nostrAlias = "nostr_${nostrPubkey.take(16)}"
+                        com.bitchat.android.nostr.GeohashAliasRegistry.putNickname(nostrPubkey, email)
+                        com.bitchat.android.nostr.GeohashAliasRegistry.putNickname(nostrAlias, email)
+                        com.bitchat.android.nostr.GeohashAliasRegistry.put(targetPeerId, nostrPubkey)
+                        com.bitchat.android.nostr.GeohashAliasRegistry.put(nostrAlias, nostrPubkey)
+                        if (blePeerId != null) com.bitchat.android.nostr.GeohashAliasRegistry.put(blePeerId, nostrPubkey)
+                        if (matchedBlePeer != null) com.bitchat.android.nostr.GeohashAliasRegistry.put(matchedBlePeer, nostrPubkey)
+                    }
+                }
+
+                // 3. If matched on BLE mesh, initiate handshake and send attestation
+                if (matchedBlePeer != null) {
+                    try {
+                        viewModel.meshServiceFacade?.initiateNoiseHandshake(matchedBlePeer)
+                        viewModel.meshServiceFacade?.sendAttestationToPeer(matchedBlePeer)
+                    } catch (_: Exception) { }
+                } else if (blePeerId != null && activeMeshPeers.contains(blePeerId)) {
+                    try {
+                        viewModel.meshServiceFacade?.initiateNoiseHandshake(blePeerId)
+                        viewModel.meshServiceFacade?.sendAttestationToPeer(blePeerId)
+                    } catch (_: Exception) { }
+                }
+
+                viewModel.showPrivateChatSheet(targetPeerId)
+                scope.launch {
+                    viewModel.startPrivateChat(targetPeerId)
+                }
+            },
+            onAddToGroupChannel = { trekker ->
+                showFindFriendsSheet = false
+                val targetChannel = currentChannel ?: "general"
+                viewModel.joinChannel(targetChannel, null)
+                viewModel.sendMessage("Welcome ${trekker.googleEmail} to #$targetChannel!")
+            }
+        )
+    }
+
+    if (showPeerDebugInfoSheet) {
+        PeerDebugInfoSheet(
+            viewModel = viewModel,
+            onOpenRegistration = { showRegistrationScreen = true },
+            onDismiss = { showPeerDebugInfoSheet = false }
+        )
+    }
+
+    if (showRegistrationScreen) {
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { showRegistrationScreen = false },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = Color(0xFF0F172A)
+            ) {
+                RegistrationScreen(
+                    onRegistrationSuccess = {
+                        showRegistrationScreen = false
+                        try {
+                            viewModel.meshServiceFacade?.sendBroadcastAnnounce()
+                            viewModel.connectedPeers.value.forEach { peerId ->
+                                viewModel.meshServiceFacade?.sendAttestationToPeer(peerId)
+                            }
+                        } catch (_: Exception) { }
+                    }
+                )
+            }
+        }
+    }
+
+    if (showGroupRosterSheet && currentChannel != null) {
+        GroupRosterSheet(
+            channelName = currentChannel!!,
+            viewModel = viewModel,
+            onDismiss = { showGroupRosterSheet = false },
+            onOpenConversation = { peerId ->
+                showGroupRosterSheet = false
+                viewModel.showPrivateChatSheet(peerId)
+                scope.launch { viewModel.startPrivateChat(peerId) }
             }
         )
     }
@@ -761,19 +930,18 @@ private fun ChatFloatingHeader(
     onShowAppInfo: () -> Unit,
     onPanicClear: () -> Unit,
     onLocationChannelsClick: () -> Unit,
-    onLocationNotesClick: () -> Unit
+    onLocationNotesClick: () -> Unit,
+    onFindFriendsClick: () -> Unit,
+    onOpenGroupRoster: () -> Unit = {}
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
     val locationManager = remember { com.bitchat.android.geohash.LocationChannelManager.getInstance(context) }
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .zIndex(1f)
-            // Fully opaque where it meets the system status bar, fading to translucent at its
-            // lower edge. The status bar itself is transparent, so anything less than opaque at
-            // the top would let the wallpaper or a light system-bar scrim bleed through and the
-            // header would stop reading as part of the app.
             .background(
                 Brush.verticalGradient(
                     0f to colorScheme.background,
@@ -781,12 +949,8 @@ private fun ChatFloatingHeader(
                     1f to colorScheme.background.copy(alpha = BarBackgroundAlpha)
                 )
             )
-            .windowInsetsPadding(WindowInsets.statusBars) // Extend into status bar area
+            .windowInsetsPadding(WindowInsets.statusBars)
     ) {
-        // No TopAppBar: it silently injects a 4.dp horizontal pad plus a 12.dp title inset and
-        // applies its own minimum heights, which made the header's spacing impossible to specify
-        // exactly. Height and edge insets belong to each header variant, so that a conversation
-        // header rendered here and one rendered in a sheet are laid out identically.
         ChatHeaderContent(
             selectedPrivatePeer = selectedPrivatePeer,
             currentChannel = currentChannel,
@@ -803,10 +967,11 @@ private fun ChatFloatingHeader(
             onShowAppInfo = onShowAppInfo,
             onLocationChannelsClick = onLocationChannelsClick,
             onLocationNotesClick = {
-                // Ensure location is loaded before showing sheet
                 locationManager.refreshChannels()
                 onLocationNotesClick()
-            }
+            },
+            onFindFriendsClick = onFindFriendsClick,
+            onOpenGroupRoster = onOpenGroupRoster
         )
     }
 }
@@ -934,4 +1099,6 @@ private fun ChatDialogs(
             }
         )
     }
+
+
 }

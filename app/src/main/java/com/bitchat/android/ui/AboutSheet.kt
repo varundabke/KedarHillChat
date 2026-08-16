@@ -1231,6 +1231,48 @@ fun AboutSheet(
                         }
                     }
 
+                    // Sign Out / Switch Account item
+                    item(key = "sign_out_account") {
+                        val activity = context as? android.app.Activity
+                        Column(modifier = Modifier.padding(top = 12.dp)) {
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = AboutHorizontalPadding),
+                                color = colorScheme.errorContainer.copy(alpha = 0.2f),
+                                shape = AboutCardShape,
+                                onClick = {
+                                    val identityManager = com.bitchat.android.identity.IdentityManager(context)
+                                    identityManager.clearIdentity()
+                                    activity?.recreate()
+                                }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Text("🚪", fontSize = 20.sp)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Sign Out / Switch Account",
+                                            fontFamily = BitchatFontFamily,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colorScheme.error
+                                        )
+                                        Text(
+                                            text = "Clear local session and sign in with another Google account",
+                                            fontFamily = BitchatFontFamily,
+                                            fontSize = 12.sp,
+                                            color = colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     } // end Settings tab
 
                     // Footer

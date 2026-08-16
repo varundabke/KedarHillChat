@@ -798,6 +798,27 @@ class MeshCore(
         sendNoisePayloadToPeer(payload, peerID)
     }
 
+    fun sendAttestationToPeer(peerID: String) {
+        try {
+            val identityManager = com.bitchat.android.identity.IdentityManager(context)
+            val email = identityManager.getSavedGoogleEmail()
+            if (email.isNullOrBlank()) return
+            val cahHex = identityManager.getAttestationCertificateHex() ?: ""
+            val json = org.json.JSONObject().apply {
+                put("google_email", email.trim())
+                put("cah_hex", cahHex)
+                put("timestamp", System.currentTimeMillis())
+            }.toString()
+            val payload = NoisePayload(
+                type = NoisePayloadType.ATTESTATION_EXCHANGE,
+                data = json.toByteArray(Charsets.UTF_8)
+            )
+            sendNoisePayloadToPeer(payload, peerID)
+        } catch (e: Exception) {
+            Log.w("MeshCore", "Failed to send attestation to $peerID: ${e.message}")
+        }
+    }
+
     private fun sendNoisePayloadToPeer(payload: NoisePayload, recipientPeerID: String) {
         scope.launch {
             try {

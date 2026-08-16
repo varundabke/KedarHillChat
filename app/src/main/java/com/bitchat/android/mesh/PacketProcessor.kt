@@ -105,6 +105,9 @@ class PacketProcessor(private val myPeerID: String) {
             override fun sendToPeer(peerID: String, routed: RoutedPacket): Boolean {
                 return delegate?.sendToPeer(peerID, routed) ?: false
             }
+            override fun disconnectPeer(peerID: String) {
+                delegate?.disconnectPeer(peerID)
+            }
         }
     }
     
@@ -306,5 +309,6 @@ interface PacketProcessorDelegate {
     fun sendAnnouncementToPeer(peerID: String)
     fun sendCachedMessages(peerID: String)
     fun relayPacket(routed: RoutedPacket)
+    fun disconnectPeer(peerID: String) {}
     fun sendToPeer(peerID: String, routed: RoutedPacket): Boolean
 }

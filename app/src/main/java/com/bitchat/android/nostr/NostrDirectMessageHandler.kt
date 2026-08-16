@@ -83,11 +83,18 @@ class NostrDirectMessageHandler(
 
                 if (packet.type != com.bitchat.android.protocol.MessageType.NOISE_ENCRYPTED.value) return@launch
 
+                val senderPeerHex = packet.senderID?.joinToString("") { "%02x".format(it) }
                 val noisePayload = NoisePayload.decode(packet.payload) ?: return@launch
                 val messageTimestamp = Date(rumorTimestamp * 1000L)
                 val convKey = "nostr_${senderPubkey.take(16)}"
                 repo.putNostrKeyMapping(convKey, senderPubkey)
                 com.bitchat.android.nostr.GeohashAliasRegistry.put(convKey, senderPubkey)
+                if (senderPeerHex != null) {
+                    com.bitchat.android.nostr.GeohashAliasRegistry.put(senderPeerHex, senderPubkey)
+                    com.bitchat.android.nostr.GeohashAliasRegistry.put(senderPubkey, senderPeerHex)
+                    com.bitchat.android.nostr.GeohashAliasRegistry.put(convKey, senderPeerHex)
+                }
+                com.bitchat.android.favorites.FavoritesPersistenceService.shared.updateNostrPublicKeyForPeerID(convKey, senderPubkey)
                 if (geohash.isNotEmpty()) {
                     // Remember which geohash this conversation belongs to so we can subscribe on-demand
                     repo.setConversationGeohash(convKey, geohash)
@@ -108,7 +115,7 @@ class NostrDirectMessageHandler(
                 val senderNickname = repo.displayNameForNostrPubkeyUI(senderPubkey)
                 val conversationID = ContactDirectory.canonicalConversationId(convKey)
 
-                processNoisePayload(noisePayload, conversationID, senderNickname, messageTimestamp, senderPubkey, identity)
+                processNoisePayload(noisePayload, conversationID, senderNickname, messageTimestamp, senderPubkey, identity, senderPeerHex)
 
             } catch (e: Exception) {
                 Log.e(TAG, "onGiftWrap error: ${e.message}")
@@ -122,7 +129,8 @@ class NostrDirectMessageHandler(
         senderNickname: String,
         timestamp: Date,
         senderPubkey: String,
-        recipientIdentity: NostrIdentity
+        recipientIdentity: NostrIdentity,
+        senderPeerHex: String? = null
     ) {
         when (payload.type) {
             NoisePayloadType.PRIVATE_MESSAGE -> {
@@ -148,12 +156,53 @@ class NostrDirectMessageHandler(
                     return
                 }
 
+                var knownEmail = GeohashAliasRegistry.getNickname(conversationID)?.takeIf { it.contains("@") }
+                    ?: GeohashAliasRegistry.getNickname(senderPubkey)?.takeIf { it.contains("@") }
+                    ?: (senderPeerHex?.let { GeohashAliasRegistry.getNickname(it)?.takeIf { e -> e.contains("@") } })
+                    ?: com.bitchat.android.favorites.FavoritesPersistenceService.shared.findNicknameForNostrPubkey(senderPubkey)?.takeIf { it.contains("@") }
+                    ?: (senderPeerHex?.let { com.bitchat.android.favorites.FavoritesPersistenceService.shared.getFavoriteStatus(it)?.peerNickname?.takeIf { e -> e.contains("@") } })
+                    ?: com.bitchat.android.services.ContactDirectory.resolve(conversationID).displayName?.takeIf { it.contains("@") }
+                    ?: com.bitchat.android.services.ContactDirectory.resolve(senderPubkey).displayName?.takeIf { it.contains("@") }
+                    ?: runCatching {
+                        com.bitchat.android.favorites.FavoritesPersistenceService.shared
+                            .getFavoriteStatus(conversationID)?.peerNickname?.takeIf { it.contains("@") }
+                            ?: com.bitchat.android.favorites.FavoritesPersistenceService.shared
+                                .getFavoriteStatus(senderPubkey)?.peerNickname?.takeIf { it.contains("@") }
+                    }.getOrNull()
+
+                if (knownEmail.isNullOrBlank()) {
+                    try {
+                        val friendRepo = com.bitchat.android.services.TrekkerFriendRepository(application)
+                        val trekker = friendRepo.lookupTrekkerByNostrPubkey(senderPubkey)
+                        if (trekker != null && trekker.googleEmail.isNotBlank()) {
+                            knownEmail = trekker.googleEmail
+                        }
+                    } catch (_: Exception) { }
+                }
+
+                if (!knownEmail.isNullOrBlank() && knownEmail.contains("@")) {
+                    GeohashAliasRegistry.putNickname(conversationID, knownEmail)
+                    GeohashAliasRegistry.putNickname(senderPubkey, knownEmail)
+                    if (senderPeerHex != null) {
+                        GeohashAliasRegistry.putNickname(senderPeerHex, knownEmail)
+                        com.bitchat.android.favorites.FavoritesPersistenceService.shared.updateNostrPublicKeyForPeerID(senderPeerHex, senderPubkey)
+                    }
+                } else if (!senderNickname.isNullOrBlank() && senderNickname != "anon" && !senderNickname.startsWith("anon#")) {
+                    GeohashAliasRegistry.putNickname(conversationID, senderNickname)
+                    GeohashAliasRegistry.putNickname(senderPubkey, senderNickname)
+                }
+
+                val effectiveSender = knownEmail
+                    ?: GeohashAliasRegistry.getNickname(conversationID)
+                    ?: GeohashAliasRegistry.getNickname(senderPubkey)
+                    ?: senderNickname
+
                 val message = BitchatMessage(
                     id = pm.messageID,
-                    sender = senderNickname,
+                    sender = effectiveSender,
                     content = pm.content,
                     timestamp = timestamp,
-                    isRelay = false,
+                    isRelay = true,
                     isPrivate = true,
                     recipientNickname = state.getNicknameValue(),
                     senderPeerID = conversationID,
@@ -164,14 +213,33 @@ class NostrDirectMessageHandler(
                 val isViewing = state.getSelectedPrivateChatPeerValue() == conversationID
                 val suppressUnread = seenStore.hasBeenReadLocally(pm.messageID)
 
+                val unpackedMessage = parseAndUnpackMediaMessage(message, application)
+
                 val admitted = withContext(Dispatchers.Main) {
                     privateChatManager.handleIncomingPrivateMessageDurably(
-                        message = message,
+                        message = unpackedMessage,
                         suppressUnread = suppressUnread,
                         origin = PrivateMessageOrigin.NOSTR
                     )
                 }
                 if (!admitted) return
+
+                if (!isViewing) {
+                    try {
+                        val notifManager = com.bitchat.android.ui.NotificationManager(
+                            application,
+                            androidx.core.app.NotificationManagerCompat.from(application)
+                        )
+                        val preview = com.bitchat.android.ui.NotificationTextUtils.buildPrivateMessagePreview(unpackedMessage)
+                        notifManager.showPrivateMessageNotification(
+                            senderPeerID = conversationID,
+                            senderNickname = effectiveSender,
+                            messageContent = preview
+                        )
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Failed to show Nostr DM notification: ${e.message}")
+                    }
+                }
 
                 if (!seenStore.hasDelivered(pm.messageID)) {
                     val nostrTransport = NostrTransport.getInstance(application)
@@ -240,10 +308,11 @@ class NostrDirectMessageHandler(
                     Log.w(TAG, "Failed to decode Nostr file transfer from $conversationID")
                 }
             }
+            NoisePayloadType.ATTESTATION_EXCHANGE,
             NoisePayloadType.VERIFY_CHALLENGE,
             NoisePayloadType.VERIFY_RESPONSE,
             NoisePayloadType.VOICE_FRAME,
-            NoisePayloadType.PEER_STATE -> Unit // Peer state is bound to a live mesh Noise generation.
+            NoisePayloadType.PEER_STATE -> Unit // Handled on live mesh or via direct DM profile sync
         }
     }
 
@@ -318,5 +387,45 @@ class NostrDirectMessageHandler(
             Log.e(TAG, "Failed to decode base64url: ${e.message}")
             null
         }
+    }
+}
+
+internal fun parseAndUnpackMediaMessage(message: com.bitchat.android.model.BitchatMessage, context: android.content.Context): com.bitchat.android.model.BitchatMessage {
+    val content = message.content.trim()
+    if (!content.startsWith("[media:")) return message
+    try {
+        val closeBracketIndex = content.indexOf(']')
+        if (closeBracketIndex == -1) return message
+        val typeTag = content.substring(7, closeBracketIndex).trim().uppercase()
+        val base64Payload = content.substring(closeBracketIndex + 1).trim()
+        
+        val bytes = android.util.Base64.decode(base64Payload, android.util.Base64.DEFAULT)
+        if (bytes == null || bytes.isEmpty()) return message
+
+        val type = when (typeTag) {
+            "IMAGE" -> com.bitchat.android.model.BitchatMessageType.Image
+            "AUDIO", "VOICE_NOTE" -> com.bitchat.android.model.BitchatMessageType.Audio
+            else -> com.bitchat.android.model.BitchatMessageType.File
+        }
+
+        val ext = when (type) {
+            com.bitchat.android.model.BitchatMessageType.Image -> ".jpg"
+            com.bitchat.android.model.BitchatMessageType.Audio -> ".m4a"
+            else -> ".bin"
+        }
+
+        val mediaDir = java.io.File(context.cacheDir, "received_media").apply { mkdirs() }
+        val mediaFile = java.io.File(mediaDir, "media_${message.id.take(12)}$ext")
+        if (!mediaFile.exists()) {
+            mediaFile.writeBytes(bytes)
+        }
+
+        return message.copy(
+            type = type,
+            content = mediaFile.absolutePath
+        )
+    } catch (e: Exception) {
+        android.util.Log.e("NostrDirectMessage", "Failed to parse incoming media message: ${e.message}")
+        return message
     }
 }

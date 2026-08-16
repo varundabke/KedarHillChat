@@ -150,6 +150,13 @@ class UnifiedMeshService(
         }
     }
 
+    override fun sendAttestationToPeer(peerID: String) {
+        when {
+            isBleReady(peerID) || isBleConnected(peerID) -> bluetooth.sendAttestationToPeer(peerID)
+            else -> wifiService()?.sendAttestationToPeer(peerID)
+        }
+    }
+
     override fun sendFileBroadcast(file: BitchatFilePacket) {
         when {
             isBleEnabled() -> bluetooth.sendFileBroadcast(file)

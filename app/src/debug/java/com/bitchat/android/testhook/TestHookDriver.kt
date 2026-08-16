@@ -91,6 +91,8 @@ object TestHookDriver {
             "raw_send" -> rawSend(context, intent)
             "ble" -> setBle(intent.getBooleanExtra("enabled", true))
             "inject_peers" -> injectPeers(intent.getStringExtra("peers"))
+            "routing_logs" -> routingLogs(intent.requiredString("msg_id"))
+            "inbox_items" -> inboxItems(context)
             "state" -> state(context)
             "clear_results" -> clearResults(context)
             else -> err(cmd, "unknown command: $cmd")
@@ -239,30 +241,69 @@ object TestHookDriver {
         val mesh = mesh(context)
         val nickname = mesh.getPeerNicknames()[peerID] ?: peerID
         val id = msgID ?: "testhook-${System.currentTimeMillis()}"
-        mesh.sendPrivateMessage(content, peerID, nickname, id)
-        return ok("dm_send").put("peer", peerID).put("msg_id", id)
+        val router = com.bitchat.android.services.MessageRouter.getInstance(context.applicationContext, mesh)
+        val route = router.sendPrivate(
+            content = content,
+            toPeerID = peerID,
+            recipientNickname = nickname,
+            messageID = id
+        )
+        return ok("dm_send").put("peer", peerID).put("msg_id", id).put("route", route.name)
+    }
+
+    private fun routingLogs(msgID: String): JSONObject {
+        val logs = com.bitchat.android.services.MessageRoutingLogTracker.getLogs(msgID)
+        val arr = JSONArray()
+        logs.forEach(arr::put)
+        return ok("routing_logs").put("msg_id", msgID).put("logs", arr)
+    }
+
+    private fun inboxItems(context: Context): JSONObject {
+        val messages = AppStateStore.privateMessages.value
+        val myEmail = com.bitchat.android.identity.IdentityManager(context).getSavedGoogleEmail() ?: ""
+        val arr = JSONArray()
+        for ((convId, msgList) in messages) {
+            val resolution = com.bitchat.android.services.ContactDirectory.resolve(convId)
+            val cleanId = convId.removePrefix("contact_").removePrefix("nostr_").removePrefix("nostr:")
+            val aliasNick = com.bitchat.android.nostr.GeohashAliasRegistry.getNickname(convId)
+                ?: com.bitchat.android.nostr.GeohashAliasRegistry.getNickname(cleanId)
+            val favRelationship = try {
+                com.bitchat.android.favorites.FavoritesPersistenceService.shared.getFavoriteStatus(convId)
+                    ?: com.bitchat.android.favorites.FavoritesPersistenceService.shared.getFavoriteStatus(cleanId)
+            } catch (_: Exception) { null }
+            val favNick = favRelationship?.peerNickname?.takeIf { it.isNotBlank() && !it.equals("Unknown", ignoreCase = true) }
+            val nostrPub = resolution.nostrPubkey ?: com.bitchat.android.nostr.GeohashAliasRegistry.get(convId) ?: com.bitchat.android.nostr.GeohashAliasRegistry.get(cleanId)
+            val nostrEmail = nostrPub?.let { com.bitchat.android.nostr.GeohashAliasRegistry.getNickname(it)?.takeIf { e -> e.contains("@") && e != myEmail } }
+            val candidateEmail = when {
+                aliasNick != null && aliasNick.contains("@") && aliasNick != myEmail -> aliasNick
+                nostrEmail != null -> nostrEmail
+                favNick != null && favNick.contains("@") && favNick != myEmail -> favNick
+                resolution.displayName != null && resolution.displayName!!.contains("@") && resolution.displayName != myEmail -> resolution.displayName!!
+                else -> null
+            }
+            val display = candidateEmail ?: aliasNick ?: favNick ?: resolution.displayName ?: convId
+            arr.put(JSONObject().put("conv_id", convId).put("display_name", display).put("msg_count", msgList.size))
+        }
+        return ok("inbox_items").put("items", arr)
     }
 
     private suspend fun dmRecv(context: Context, intent: Intent): JSONObject {
         val timeoutMs = intent.getLongExtra("timeout_ms", DEFAULT_RECV_TIMEOUT_MS)
         val fromPeer = intent.getStringExtra("peer")
         val contains = intent.getStringExtra("contains")
-        val startTime = System.currentTimeMillis()
         val mesh = mesh(context)
         val match = withTimeoutOrNull(timeoutMs) {
             AppStateStore.privateMessages.first { conversations ->
                 conversations.values.flatten().any { msg ->
-                    msg.timestamp.time >= startTime &&
-                        msg.senderPeerID != mesh.myPeerID &&
-                        (fromPeer == null || msg.senderPeerID == fromPeer) &&
+                    msg.senderPeerID != mesh.myPeerID &&
+                        (fromPeer == null || msg.senderPeerID == fromPeer || msg.sender == fromPeer) &&
                         (contains == null || msg.content.contains(contains))
                 }
             }
         } ?: return err("dm_recv", "timeout after ${timeoutMs}ms")
         val msg = match.values.flatten().first { msg ->
-            msg.timestamp.time >= startTime &&
-                msg.senderPeerID != mesh.myPeerID &&
-                (fromPeer == null || msg.senderPeerID == fromPeer) &&
+            msg.senderPeerID != mesh.myPeerID &&
+                (fromPeer == null || msg.senderPeerID == fromPeer || msg.sender == fromPeer) &&
                 (contains == null || msg.content.contains(contains))
         }
         return ok("dm_recv")

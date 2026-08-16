@@ -199,12 +199,54 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
                 com.bitchat.android.model.NoisePayloadType.VERIFY_RESPONSE -> {
                     delegate?.onVerifyResponseReceived(peerID, noisePayload.data, packet.timestamp.toLong())
                 }
+                com.bitchat.android.model.NoisePayloadType.ATTESTATION_EXCHANGE -> {
+                    handleAttestationExchange(peerID, noisePayload.data)
+                }
             }
             
         } catch (e: Exception) {
             Log.e(TAG, "Error processing Noise encrypted message from $peerID: ${e.message}")
         }
         return true
+    }
+
+    private fun handleAttestationExchange(peerID: String, data: ByteArray) {
+        try {
+            val jsonStr = String(data, Charsets.UTF_8)
+            val json = org.json.JSONObject(jsonStr)
+            val googleEmail = json.optString("google_email", "").trim()
+            
+            if (googleEmail.isNotEmpty() && googleEmail.contains("@")) {
+                Log.d(TAG, "Received verified Kedar attestation for $peerID: $googleEmail")
+                try {
+                    val registryClass = Class.forName("com.bitchat.android.nostr.GeohashAliasRegistry")
+                    val putNicknameMethod = registryClass.getMethod("putNickname", String::class.java, String::class.java)
+                    putNicknameMethod.invoke(null, peerID, googleEmail)
+                } catch (_: Exception) { }
+                
+                val peerInfo = delegate?.getPeerInfo(peerID)
+                val noiseKey = peerInfo?.noisePublicKey
+                if (noiseKey != null) {
+                    val noiseHex = com.bitchat.android.services.ContactIdentityResolver.noiseKeyHex(noiseKey)
+                    try {
+                        val registryClass = Class.forName("com.bitchat.android.nostr.GeohashAliasRegistry")
+                        val putNicknameMethod = registryClass.getMethod("putNickname", String::class.java, String::class.java)
+                        putNicknameMethod.invoke(null, noiseHex, googleEmail)
+                    } catch (_: Exception) { }
+
+                    try {
+                        com.bitchat.android.favorites.FavoritesPersistenceService.shared.updateFavoriteStatus(
+                            noisePublicKey = noiseKey,
+                            nickname = googleEmail,
+                            isFavorite = false
+                        )
+                    } catch (_: Exception) { }
+                }
+                delegate?.updatePeerNickname(peerID, googleEmail)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to parse attestation exchange from $peerID: ${e.message}")
+        }
     }
 
     /**
@@ -354,6 +396,16 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
             com.bitchat.android.services.meshgraph.MeshGraphService.getInstance()
                 .updateFromAnnouncement(peerID, nickname, neighborsOrNull, packet.timestamp)
         } catch (_: Exception) { }
+
+        announcement.nostrPublicKey?.let { nostrBytes ->
+            if (nostrBytes.size == 32) {
+                val nostrHex = nostrBytes.joinToString("") { "%02x".format(it) }
+                com.bitchat.android.favorites.FavoritesPersistenceService.shared.updateNostrPublicKeyForPeerID(peerID, nostrHex)
+                com.bitchat.android.nostr.GeohashAliasRegistry.put(peerID, nostrHex)
+                com.bitchat.android.nostr.GeohashAliasRegistry.putNickname(peerID, nickname)
+                com.bitchat.android.nostr.GeohashAliasRegistry.putNickname(nostrHex, nickname)
+            }
+        }
 
         Log.d(TAG, "Verified announce from $peerID (${announcement.nickname})")
         return AnnounceHandlingResult.Accepted(isFirstAnnounce)

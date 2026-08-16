@@ -73,6 +73,7 @@ class PrivateChatManager(
 
         if (meshPeerID != null && meshService.getPeerInfo(meshPeerID)?.isConnected == true) {
             establishNoiseSessionIfNeeded(meshPeerID, meshService)
+            try { meshService.sendAttestationToPeer(meshPeerID) } catch (_: Exception) { }
         }
 
         try {

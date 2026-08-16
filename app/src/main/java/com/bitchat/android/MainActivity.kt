@@ -114,6 +114,14 @@ class MainActivity : OrientationAwareActivity() {
 
         com.bitchat.android.service.AppShutdownCoordinator.cancelPendingShutdown()
         
+        try {
+            val identityManager = com.bitchat.android.identity.IdentityManager(this)
+            identityManager.syncNostrIdentity(this)
+            com.bitchat.android.nostr.NostrBackgroundRuntime.resetSubscriptions()
+        } catch (e: Exception) {
+            android.util.Log.e("MainActivity", "Failed to sync Nostr identity on startup: ${e.message}")
+        }
+
         // Enable edge-to-edge display for modern Android look
         enableEdgeToEdge()
 
@@ -213,6 +221,7 @@ class MainActivity : OrientationAwareActivity() {
                 context = context,
                 bluetoothStatusManager = bluetoothStatusManager,
                 onBluetoothStateChanged = { status ->
+                    mainViewModel.updateBluetoothStatus(status)
                     if (status == BluetoothStatus.ENABLED && onboardingState == OnboardingState.BLUETOOTH_CHECK) {
                         checkBluetoothAndProceed()
                     }
@@ -313,24 +322,37 @@ class MainActivity : OrientationAwareActivity() {
             }
 
             OnboardingState.CHECKING, OnboardingState.INITIALIZING, OnboardingState.COMPLETE -> {
-                // Set up back navigation handling for the chat screen
-                val backCallback = object : OnBackPressedCallback(true) {
-                    override fun handleOnBackPressed() {
-                        // Let ChatViewModel handle navigation state
-                        val handled = chatViewModel.handleBackPressed()
-                        if (!handled) {
-                            // If ChatViewModel doesn't handle it, disable this callback
-                            // and let the system handle it (which will exit the app)
-                            this.isEnabled = false
-                            onBackPressedDispatcher.onBackPressed()
-                            this.isEnabled = true
+                val identityManager = remember { com.bitchat.android.identity.IdentityManager(context) }
+                var certHex by remember { mutableStateOf(identityManager.getAttestationCertificateHex()) }
+                var savedEmail by remember { mutableStateOf(identityManager.getSavedGoogleEmail()) }
+
+                if (savedEmail.isNullOrBlank() || certHex.isNullOrBlank()) {
+                    com.bitchat.android.ui.RegistrationScreen(
+                        onRegistrationSuccess = { newCah ->
+                            certHex = newCah
+                            savedEmail = identityManager.getSavedGoogleEmail()
+                        }
+                    )
+                } else {
+                    // Set up back navigation handling for the chat screen
+                    val backCallback = object : OnBackPressedCallback(true) {
+                        override fun handleOnBackPressed() {
+                            // Let ChatViewModel handle navigation state
+                            val handled = chatViewModel.handleBackPressed()
+                            if (!handled) {
+                                // If ChatViewModel doesn't handle it, disable this callback
+                                // and let the system handle it (which will exit the app)
+                                this.isEnabled = false
+                                onBackPressedDispatcher.onBackPressed()
+                                this.isEnabled = true
+                            }
                         }
                     }
-                }
 
-                // Add the callback - this will be automatically removed when the activity is destroyed
-                onBackPressedDispatcher.addCallback(this, backCallback)
-                ChatScreen(viewModel = chatViewModel)
+                    // Add the callback - this will be automatically removed when the activity is destroyed
+                    onBackPressedDispatcher.addCallback(this, backCallback)
+                    ChatScreen(viewModel = chatViewModel)
+                }
             }
             
             OnboardingState.ERROR -> {
@@ -753,6 +775,7 @@ class MainActivity : OrientationAwareActivity() {
         if (mainViewModel.onboardingState.value == OnboardingState.COMPLETE) {
             // Reattach mesh delegate to new ChatViewModel instance after Activity recreation
             try { unifiedMeshService.delegate = chatViewModel } catch (_: Exception) { }
+            try { com.bitchat.android.nostr.NostrRelayManager.getInstance(applicationContext).reconnectAll() } catch (_: Exception) { }
 
             // Check if Bluetooth was disabled while app was backgrounded
             val currentBluetoothStatus = bluetoothStatusManager.checkBluetoothStatus()

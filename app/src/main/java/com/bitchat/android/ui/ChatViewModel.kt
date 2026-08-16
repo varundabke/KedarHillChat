@@ -189,8 +189,10 @@ class ChatViewModel(
         state,
         messageManager,
         channelManager,
-        viewModelScope
-    ) { mesh }
+        viewModelScope,
+        getMeshService = { mesh },
+        context = application
+    )
     
     // Delegate handler for mesh callbacks
     private val meshDelegateHandler = MeshDelegateHandler(
@@ -678,17 +680,47 @@ class ChatViewModel(
         channelManager.leaveChannel(channel)
         mesh.sendMessage("left $channel", emptyList(), null)
     }
+
+    val userNickname: String get() = state.getNicknameValue()
+
+    fun hasChannelKey(channel: String): Boolean {
+        return channelManager.hasChannelKey(channel)
+    }
+
+    fun getChannelCreator(channel: String): String? {
+        return channelManager.getChannelCreator(channel)
+    }
+
+    fun isChannelCreator(channel: String): Boolean {
+        return channelManager.isChannelCreator(channel, mesh.myPeerID)
+    }
+
+    fun getChannelMembers(channel: String): Set<String> {
+        return channelManager.getChannelMembers(channel)
+    }
+
+    fun removeMemberFromChannel(channel: String, memberPeerID: String): Boolean {
+        if (!isChannelCreator(channel)) return false
+        val success = channelManager.kickMember(channel, memberPeerID, mesh.myPeerID)
+        if (success) {
+            val nick = nicknameForPeer(memberPeerID)
+            mesh.sendMessage("🚫 Admin removed $nick from $channel", emptyList(), channel)
+        }
+        return success
+    }
     
     // MARK: - Private Chat Management (delegated)
     
     suspend fun startPrivateChat(peerID: String) {
-        // For geohash conversation keys, ensure DM subscription is active
-        if (peerID.startsWith("nostr_")) {
-            ensureGeohashDMSubscriptionIfNeeded(peerID)
-        }
+        val canonicalID = ContactDirectory.canonicalConversationId(peerID)
+        setCurrentPrivateChatPeer(canonicalID)
+        clearNotificationsForSender(canonicalID)
 
-        val (conversationID, success) = withContext(Dispatchers.IO) {
-            val canonicalID = ContactDirectory.canonicalConversationId(peerID)
+        withContext(Dispatchers.IO) {
+            if (peerID.startsWith("nostr_")) {
+                ensureGeohashDMSubscriptionIfNeeded(peerID)
+            }
+
             com.bitchat.android.services.AppStateStore
                 .loadPrivateConversationHistory(canonicalID)
             state.setPrivateChats(
@@ -701,17 +733,11 @@ class ChatViewModel(
                 canonicalConversationID = canonicalID,
                 canonicalize = ContactDirectory::canonicalConversationId
             )
-            canonicalID to privateChatManager.startPrivateChat(
+            privateChatManager.startPrivateChat(
                 peerID = canonicalID,
                 meshService = mesh,
                 unreadAliases = unreadAliases
             )
-        }
-        if (success) {
-            // Notify notification manager about current private chat
-            setCurrentPrivateChatPeer(conversationID)
-            // Clear notifications for this sender since user is now viewing the chat
-            clearNotificationsForSender(conversationID)
         }
     }
     
@@ -1006,10 +1032,13 @@ class ChatViewModel(
                         messageId
                     )
                     if (route == com.bitchat.android.services.MessageRouter.RouteResult.NOSTR) {
+                        messageManager.updateMessageTransport(messageId, isNostr = true)
                         messageManager.updateMessageDeliveryStatus(
                             messageId,
                             com.bitchat.android.model.DeliveryStatus.Sent
                         )
+                    } else if (route == com.bitchat.android.services.MessageRouter.RouteResult.MESH) {
+                        messageManager.updateMessageTransport(messageId, isNostr = false)
                     }
                 }
                 onAccepted(accepted)
@@ -1059,6 +1088,30 @@ class ChatViewModel(
                 }
             }
             onAccepted(true)
+        }
+    }
+
+    fun sendDirectMessage(recipientPeerID: String, content: String) {
+        viewModelScope.launch {
+            val recipientNickname = nicknameForPeer(recipientPeerID)
+            privateChatManager.sendPrivateMessageDurably(
+                content,
+                recipientPeerID,
+                recipientNickname,
+                state.getNicknameValue(),
+                mesh.myPeerID
+            ) { messageContent, peerID, recipientNicknameParam, messageId ->
+                val router = com.bitchat.android.services.MessageRouter.getInstance(
+                    getApplication(),
+                    mesh
+                )
+                router.sendPrivate(
+                    messageContent,
+                    peerID,
+                    recipientNicknameParam,
+                    messageId
+                )
+            }
         }
     }
 
@@ -1163,7 +1216,7 @@ class ChatViewModel(
         mesh.initiateNoiseHandshake(peerID)
     }
 
-    private fun nicknameForPeer(peerID: String): String? {
+    fun nicknameForPeer(peerID: String): String? {
         val contact = ContactDirectory.resolve(peerID)
         val meshPeerID = contact.meshPeerID ?: peerID
         return contact.displayName

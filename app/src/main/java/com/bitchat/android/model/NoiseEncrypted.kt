@@ -26,7 +26,9 @@ enum class NoisePayloadType(val value: UByte) {
     VERIFY_RESPONSE(0x11u),     // Verification response
     FILE_TRANSFER(0x20u),
     /** Authenticated capabilities + Ed25519 binding for the current Noise generation. */
-    PEER_STATE(0x21u);
+    PEER_STATE(0x21u),
+    /** Kedar Hill encrypted Google SSO Attestation exchange payload. */
+    ATTESTATION_EXCHANGE(0x30u);
 
 
     companion object {
@@ -139,21 +141,34 @@ data class PrivateMessagePacket(
         val messageIDData = messageID.toByteArray(Charsets.UTF_8)
         val contentData = content.toByteArray(Charsets.UTF_8)
         
-        // Check size limits (TLV length field is 1 byte = max 255)
-        if (messageIDData.size > 255 || contentData.size > 255) {
-            return null
-        }
-        
         val result = mutableListOf<Byte>()
         
         // TLV for messageID
         result.add(TLVType.MESSAGE_ID.value.toByte())
-        result.add(messageIDData.size.toByte())
+        if (messageIDData.size < 255) {
+            result.add(messageIDData.size.toByte())
+        } else {
+            result.add(0xFF.toByte())
+            val len = messageIDData.size
+            result.add((len ushr 24).toByte())
+            result.add((len ushr 16).toByte())
+            result.add((len ushr 8).toByte())
+            result.add(len.toByte())
+        }
         result.addAll(messageIDData.toList())
         
         // TLV for content
         result.add(TLVType.CONTENT.value.toByte())
-        result.add(contentData.size.toByte())
+        if (contentData.size < 255) {
+            result.add(contentData.size.toByte())
+        } else {
+            result.add(0xFF.toByte())
+            val len = contentData.size
+            result.add((len ushr 24).toByte())
+            result.add((len ushr 16).toByte())
+            result.add((len ushr 8).toByte())
+            result.add(len.toByte())
+        }
         result.addAll(contentData.toList())
         
         return result.toByteArray()
@@ -161,7 +176,7 @@ data class PrivateMessagePacket(
     
     companion object {
         /**
-         * Decode from TLV binary data - exactly like iOS
+         * Decode from TLV binary data - supports 1-byte and extended 4-byte lengths
          */
         fun decode(data: ByteArray): PrivateMessagePacket? {
             var offset = 0
@@ -175,8 +190,15 @@ data class PrivateMessagePacket(
                 offset += 1
                 
                 // Read TLV length
-                val length = data[offset].toUByte().toInt()
+                var length = data[offset].toUByte().toInt()
                 offset += 1
+                if (length == 255 && offset + 4 <= data.size) {
+                    length = ((data[offset].toInt() and 0xFF) shl 24) or
+                             ((data[offset + 1].toInt() and 0xFF) shl 16) or
+                             ((data[offset + 2].toInt() and 0xFF) shl 8) or
+                             (data[offset + 3].toInt() and 0xFF)
+                    offset += 4
+                }
                 
                 // Check bounds
                 if (offset + length > data.size) return null

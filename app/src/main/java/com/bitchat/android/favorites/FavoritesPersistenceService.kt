@@ -183,8 +183,14 @@ class FavoritesPersistenceService private constructor(private val context: Conte
         val normalizedNpub = ContactIdentityResolver.nostrPubkeyHex(nostrPubkey)
             ?.let { ContactIdentityResolver.npubFromHex(it) }
             ?: nostrPubkey
-        if (ContactIdentityResolver.isMeshPeerId(pid)) {
+        val targetHex = ContactIdentityResolver.nostrPubkeyHex(nostrPubkey) ?: nostrPubkey
+        if (ContactIdentityResolver.isMeshPeerId(pid) || pid.length >= 16) {
+            peerIdIndex[pid.take(16)] = normalizedNpub
             peerIdIndex[pid] = normalizedNpub
+            val fav = getFavoriteStatus(pid) ?: getFavoriteStatus(pid.take(16))
+            if (fav != null) {
+                updateNostrPublicKey(fav.peerNoisePublicKey, targetHex)
+            }
             savePeerIdIndex()
             notifyChanged(pid)
             Log.d(TAG, "Indexed npub for peerID ${pid.take(8)}…")
@@ -193,23 +199,62 @@ class FavoritesPersistenceService private constructor(private val context: Conte
         }
     }
 
+    fun findNicknameForNostrPubkey(nostrPubkey: String): String? {
+        val clean = nostrPubkey.removePrefix("nostr_").removePrefix("nostr:").trim().lowercase()
+        val targetHex = ContactIdentityResolver.nostrPubkeyHex(clean) ?: clean
+        if (targetHex.isBlank()) return null
+
+        favorites.values.firstOrNull { relationship ->
+            val relHex = relationship.peerNostrPublicKey?.let { ContactIdentityResolver.nostrPubkeyHex(it) }?.lowercase()
+            relHex != null && (relHex.startsWith(targetHex) || targetHex.startsWith(relHex))
+        }?.let { relationship ->
+            val nick = relationship.peerNickname
+            if (nick.isNotBlank() && !nick.equals("Unknown", ignoreCase = true)) {
+                return nick
+            }
+        }
+
+        val peerId = findPeerIDForNostrPubkey(targetHex)
+        if (peerId != null) {
+            val nick = getFavoriteStatus(peerId)?.peerNickname
+            if (nick != null && nick.isNotBlank() && !nick.equals("Unknown", ignoreCase = true)) {
+                return nick
+            }
+        }
+
+        return null
+    }
+
 
     /** Resolve Nostr pubkey via current peerID mapping or stored Noise identity. */
     fun findNostrPubkeyForPeerID(peerID: String): String? {
-        val pid = peerID.trim().lowercase()
-        return peerIdIndex[pid] ?: getFavoriteStatus(pid)?.peerNostrPublicKey
+        val clean = peerID.removePrefix("contact_").trim().lowercase()
+        val pid = clean.take(16)
+        peerIdIndex[pid]?.let { return it }
+        peerIdIndex[clean]?.let { return it }
+        for ((key, value) in peerIdIndex) {
+            val cleanKey = key.removePrefix("contact_").lowercase()
+            if (cleanKey.startsWith(pid) || pid.startsWith(cleanKey)) {
+                return value
+            }
+        }
+        return getFavoriteStatus(pid)?.peerNostrPublicKey ?: getFavoriteStatus(clean)?.peerNostrPublicKey
     }
 
     /** Resolve mesh peerID for a given Nostr pubkey (npub or hex). */
     fun findPeerIDForNostrPubkey(nostrPubkey: String): String? {
-        val targetHex = ContactIdentityResolver.nostrPubkeyHex(nostrPubkey) ?: return null
+        val clean = nostrPubkey.removePrefix("nostr_").removePrefix("nostr:").trim().lowercase()
+        val targetHex = ContactIdentityResolver.nostrPubkeyHex(clean) ?: clean
+        if (targetHex.isBlank()) return null
 
         peerIdIndex.entries.firstOrNull { (_, stored) ->
-            ContactIdentityResolver.nostrPubkeyHex(stored) == targetHex
+            val storedHex = (ContactIdentityResolver.nostrPubkeyHex(stored) ?: stored).lowercase()
+            storedHex.startsWith(targetHex) || targetHex.startsWith(storedHex)
         }?.let { return it.key }
 
         favorites.values.firstOrNull { relationship ->
-            relationship.peerNostrPublicKey?.let { ContactIdentityResolver.nostrPubkeyHex(it) } == targetHex
+            val relHex = relationship.peerNostrPublicKey?.let { ContactIdentityResolver.nostrPubkeyHex(it) }?.lowercase()
+            relHex != null && (relHex.startsWith(targetHex) || targetHex.startsWith(relHex))
         }?.let { relationship ->
             return ContactIdentityResolver.peerIdForNoiseKey(relationship.peerNoisePublicKey)
         }
