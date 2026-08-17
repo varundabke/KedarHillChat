@@ -32,6 +32,12 @@ class BluetoothConnectionTracker(
     private val firstAnnounceSeen = ConcurrentHashMap<String, Boolean>()
     // RSSI tracking from scan results (for devices we discover but may connect as servers)
     private val scanRSSI = ConcurrentHashMap<String, Int>()
+    // Addresses that have connected to us as GATT server clients (inbound connections).
+    // When we are already serving a peer as a GATT server, we must NOT open a redundant
+    // outgoing GATT client connection to the same address — that would create dual-pipes and
+    // guarantee a Noise simultaneous-initiation collision.
+    private val inboundConnectedAddresses: MutableSet<String> =
+        ConcurrentHashMap.newKeySet<String>()
     private val connectionStateLock = Any()
     
     /**
@@ -81,6 +87,10 @@ class BluetoothConnectionTracker(
             connectedDevices[deviceAddress] = deviceConn
             // A route observation belongs to this GATT generation, not its reusable address.
             addressPeerMap.remove(deviceAddress)
+            // Track inbound (server-side) connections so the scanner can avoid duplicate pipes.
+            if (!deviceConn.isClient) {
+                inboundConnectedAddresses.add(deviceAddress)
+            }
         }
         removePendingConnection(deviceAddress)
         // Mark as awaiting first ANNOUNCE on this connection
@@ -280,6 +290,7 @@ class BluetoothConnectionTracker(
             subscribedDevices.removeAll { it.address == deviceAddress }
             addressPeerMap.remove(deviceAddress)
             firstAnnounceSeen.remove(deviceAddress)
+            inboundConnectedAddresses.remove(deviceAddress)
         }
         Log.d(TAG, "Cleaned up device connection for $deviceAddress")
     }
@@ -296,6 +307,7 @@ class BluetoothConnectionTracker(
             subscribedDevices.removeAll { it.address == deviceAddress }
             addressPeerMap.remove(deviceAddress)
             firstAnnounceSeen.remove(deviceAddress)
+            inboundConnectedAddresses.remove(deviceAddress)
             Log.d(TAG, "Cleaned up device connection for $deviceAddress")
             true
         } else {
@@ -334,6 +346,7 @@ class BluetoothConnectionTracker(
         pendingConnections.clear()
         scanRSSI.clear()
         firstAnnounceSeen.clear()
+        inboundConnectedAddresses.clear()
     }
 
     /**
@@ -349,6 +362,15 @@ class BluetoothConnectionTracker(
     fun hasSeenFirstAnnounce(deviceAddress: String): Boolean {
         return firstAnnounceSeen[deviceAddress] == true
     }
+
+    /**
+     * Returns true if [deviceAddress] has an active inbound (server-side) GATT connection.
+     * The GATT client scanner uses this to avoid opening a redundant outgoing connection to a
+     * peer already connected to us, which would create dual-pipes and force a Noise
+     * simultaneous-initiation collision.
+     */
+    fun isInboundConnected(deviceAddress: String): Boolean =
+        inboundConnectedAddresses.contains(deviceAddress)
     
     /**
      * Get debug information

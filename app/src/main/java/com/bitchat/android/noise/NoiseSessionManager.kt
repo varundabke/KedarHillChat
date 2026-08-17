@@ -62,6 +62,12 @@ class NoiseSessionManager(
     // An inbound replacement handshake must prove its authenticated static-key binding before it
     // can evict a working transport session. Keep responder candidates outside the active map.
     private val responderCandidates = ConcurrentHashMap<String, NoiseSession>()
+    // When a simultaneous-initiation collision occurs and we yield to become responder, park the
+    // yielded initiator here rather than destroying it immediately. The peer's in-flight Message 2
+    // (AEAD-tagged to the yielded session's ephemeral keys) may arrive before the new responder
+    // session receives Message 1. Routing it to the parked session prevents AEADBadTagException.
+    // The stale sweep reclaims these after HANDSHAKE_TIMEOUT_MS.
+    private val yieldedInitiators = ConcurrentHashMap<String, NoiseSession>()
 
     private val sweepScheduler = Executors.newSingleThreadScheduledExecutor { runnable ->
         Thread(runnable, "NoiseHandshakeSweeper").apply { isDaemon = true }
@@ -113,6 +119,7 @@ class NoiseSessionManager(
     fun removeSession(peerID: String) {
         sessions.remove(peerID)?.destroy()
         responderCandidates.remove(peerID)?.destroy()
+        yieldedInitiators.remove(peerID)?.destroy()
     }
     
     /**
@@ -221,8 +228,14 @@ class NoiseSessionManager(
                 ) {
                     val shouldYield = localPeerID > peerID
                     if (shouldYield) {
-                        Log.d(TAG, "Handshake collision with $peerID; yielding to responder")
-                        if (sessions.remove(peerID, session)) session.destroy()
+                        // Park the yielded initiator instead of destroying it. The peer's
+                        // in-flight Message 2 (AEAD-tagged to this session's ephemeral key)
+                        // will be routed here before the new responder session is used.
+                        Log.d(TAG, "Handshake collision with $peerID; parking initiator and yielding to responder")
+                        if (sessions.remove(peerID, session)) {
+                            // Discard any previous parked initiator for this peer
+                            yieldedInitiators.put(peerID, session)?.destroy()
+                        }
                         session = null
                     } else {
                         return NoiseHandshakeProcessingResult(response = null, establishedNow = false)
@@ -248,6 +261,45 @@ class NoiseSessionManager(
                         createSession(peerID, isInitiator = false).also { sessions[peerID] = it }
                     }
                     else -> session
+                }
+            }
+
+            // Before routing to the selected session, try any parked (yielded) initiator first
+            // when this message is NOT a fresh Message 1. A parked initiator holds the ephemeral
+            // keys that the peer used for its Message 2; routing there avoids AEADBadTagException.
+            val parkedInitiator = yieldedInitiators[peerID]
+            if (parkedInitiator != null && message.size != HANDSHAKE_MESSAGE_1_SIZE) {
+                try {
+                    val parkedResponse = parkedInitiator.processHandshakeMessage(message)
+                    if (parkedInitiator.isEstablished()) {
+                        val remoteKey = parkedInitiator.getRemoteStaticPublicKey()
+                        if (remoteKey != null && NoisePeerIdentity.matchesClaimedPeerID(peerID, remoteKey)) {
+                            val token = parkedInitiator.getHandshakeHash()
+                                ?.takeIf { it.size == SESSION_TOKEN_SIZE && it.any { b -> b != 0.toByte() } }
+                            if (token != null) {
+                                Log.d(TAG, "Parked initiator completed handshake with $peerID; promoting")
+                                yieldedInitiators.remove(peerID, parkedInitiator)
+                                // Also discard the responder session we were going to use
+                                sessions.remove(peerID)?.destroy()
+                                sessions[peerID] = parkedInitiator
+                                onSessionEstablished?.invoke(peerID, remoteKey)
+                                return NoiseHandshakeProcessingResult(
+                                    response = parkedResponse,
+                                    establishedNow = true,
+                                    authenticatedRemoteStaticKey = remoteKey.clone(),
+                                    authenticatedSessionToken = token.clone()
+                                )
+                            }
+                        }
+                    }
+                    // Parked initiator processed the message but hasn't established yet — unusual
+                    // for XX but keep it alive; fall through to the chosen responder session.
+                } catch (e: Exception) {
+                    // AEAD mismatch on the parked initiator: the message belongs to the responder
+                    // path, not the initiator path. Discard the yielded initiator and continue.
+                    Log.d(TAG, "Parked initiator could not process message from $peerID (${e.javaClass.simpleName}); discarding")
+                    yieldedInitiators.remove(peerID, parkedInitiator)
+                    parkedInitiator.destroy()
                 }
             }
 
@@ -332,6 +384,15 @@ class NoiseSessionManager(
             if (session.isHandshaking() && isHandshakeStale(session, nowMs)) {
                 Log.d(TAG, "Expiring stale responder candidate for $peerID")
                 if (responderCandidates.remove(peerID, session)) {
+                    session.destroy()
+                }
+            }
+        }
+        // Sweep parked (yielded) initiators that have not been claimed by an incoming Message 2.
+        yieldedInitiators.entries.toList().forEach { (peerID, session) ->
+            if (isHandshakeStale(session, nowMs)) {
+                Log.d(TAG, "Expiring stale parked initiator for $peerID")
+                if (yieldedInitiators.remove(peerID, session)) {
                     session.destroy()
                 }
             }
@@ -460,11 +521,18 @@ class NoiseSessionManager(
         appendLine("=== Noise Session Manager Debug ===")
         appendLine("Active sessions: ${sessions.size}")
         appendLine("Responder candidates: ${responderCandidates.size}")
+        appendLine("Parked (yielded) initiators: ${yieldedInitiators.size}")
         appendLine("")
         
         if (sessions.isNotEmpty()) {
             appendLine("Sessions:")
             sessions.forEach { (peerID, session) ->
+                appendLine("  $peerID: ${session.getState()}")
+            }
+        }
+        if (yieldedInitiators.isNotEmpty()) {
+            appendLine("Yielded initiators (collision parked):")
+            yieldedInitiators.forEach { (peerID, session) ->
                 appendLine("  $peerID: ${session.getState()}")
             }
         }
@@ -478,8 +546,10 @@ class NoiseSessionManager(
         sweepScheduler.shutdownNow()
         sessions.values.forEach { it.destroy() }
         responderCandidates.values.forEach { it.destroy() }
+        yieldedInitiators.values.forEach { it.destroy() }
         sessions.clear()
         responderCandidates.clear()
+        yieldedInitiators.clear()
         Log.d(TAG, "Noise session manager shut down")
     }
 }

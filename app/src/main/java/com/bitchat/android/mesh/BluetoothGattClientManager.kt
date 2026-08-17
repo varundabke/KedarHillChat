@@ -437,6 +437,13 @@ class BluetoothGattClientManager(
         if (connectionTracker.isDeviceConnected(deviceAddress)) {
             return
         }
+
+        // If this peer has already connected to us as a GATT server (inbound), do NOT open a
+        // redundant outgoing client connection. Dual-pipes guarantee a Noise simultaneous-
+        // initiation collision (AEADBadTagException). The existing server pipe is sufficient.
+        if (connectionTracker.isInboundConnected(deviceAddress)) {
+            return
+        }
         
         // Check if connection attempt is allowed
         if (!connectionTracker.isConnectionAttemptAllowed(deviceAddress)) {
