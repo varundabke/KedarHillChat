@@ -296,7 +296,12 @@ object TestHookDriver {
             AppStateStore.privateMessages.first { conversations ->
                 conversations.values.flatten().any { msg ->
                     msg.senderPeerID != mesh.myPeerID &&
-                        (fromPeer == null || msg.senderPeerID == fromPeer || msg.sender == fromPeer) &&
+                        (fromPeer == null ||
+                         msg.senderPeerID == fromPeer ||
+                         msg.sender == fromPeer ||
+                         msg.senderPeerID?.contains(fromPeer, ignoreCase = true) == true ||
+                         fromPeer.contains(msg.senderPeerID ?: "___", ignoreCase = true) ||
+                         com.bitchat.android.services.ContactDirectory.canonicalConversationId(msg.senderPeerID ?: "").equals(com.bitchat.android.services.ContactDirectory.canonicalConversationId(fromPeer), ignoreCase = true)) &&
                         (contains == null || msg.content.contains(contains))
                 }
             }

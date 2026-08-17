@@ -324,19 +324,64 @@ class MessageRouter private constructor(
                     ?: entry.nickname?.let { com.bitchat.android.nostr.GeohashAliasRegistry.get(it) }
                 val isMeshLive = meshTarget != null && (isReady(mesh, meshTarget) || isConnected(mesh, meshTarget) || mesh.getPeerInfo(meshTarget) != null || mesh.getPeerNicknames().containsKey(meshTarget))
                 val timeEnqueued = clock() - entry.enqueuedAtMs
-                val isHandshakeTimedOut = timeEnqueued >= 5000L
+                val isHandshakeTimedOut = timeEnqueued >= 7000L
+
+                val targetCandidates = listOfNotNull(
+                    targetKey,
+                    peerID,
+                    meshTarget,
+                    nostrTarget,
+                    targetKey.removePrefix("contact_").removePrefix("nostr_")
+                ).distinct()
+
+                val wifiLan = com.bitchat.android.net.WifiLanMeshService.getInstance(context)
+                val wifiDirect = com.bitchat.android.net.WifiDirectMeshService.getInstance(context)
+                val lanKey = targetCandidates.firstOrNull { wifiLan.hasPeer(it) }
+                val p2pKey = targetCandidates.firstOrNull { wifiDirect.hasPeer(it) }
 
                 if (meshTarget != null && isReady(mesh, meshTarget)) {
                     Log.i("TRANSPORT_CHECK", ">>> FLUSHING OUTBOX VIA MESH to $meshTarget msg_id=${entry.messageID.take(8)} <<<")
-                    MessageRoutingLogTracker.log(entry.messageID, "Flushing outbox: Sent via BLE Mesh to $meshTarget (Noise encrypted)")
+                    MessageRoutingLogTracker.log(entry.messageID, "Sent directly via BLE Mesh to $meshTarget (Noise encrypted)")
                     mesh.sendPrivateMessage(entry.content, meshTarget, entry.nickname, entry.messageID)
                     iterator.remove()
-                } else if (nostrTarget != null && canSendViaNostr(nostrTarget) && ContactIdentityResolver.nostrPubkeyHex(nostrTarget) != null && (!isBluetoothAdapterEnabled() || !isMeshLive || isHandshakeTimedOut)) {
-                    Log.i("TRANSPORT_CHECK", ">>> FLUSHING OUTBOX VIA NOSTR to $nostrTarget (BLE unavailable or timed out) msg_id=${entry.messageID.take(8)} <<<")
-                    val reason = if (!isBluetoothAdapterEnabled()) "BLE disabled" else if (!isMeshLive) "BLE peer not in range" else "BLE handshake timed out (${timeEnqueued / 1000}s)"
-                    MessageRoutingLogTracker.log(entry.messageID, "$reason. Dispatching via Nostr internet relays...")
-                    nostr.sendPrivateMessage(entry.content, nostrTarget, entry.nickname, entry.messageID)
-                    iterator.remove()
+                } else if (!isBluetoothAdapterEnabled() || !isMeshLive || isHandshakeTimedOut) {
+                    val timeoutReason = if (!isBluetoothAdapterEnabled()) "BLE disabled"
+                        else if (!isMeshLive) "BLE peer not in range"
+                        else "BLE handshake timed out (${timeEnqueued / 1000}s)"
+
+                    var sentViaLocal = false
+                    if (lanKey != null) {
+                        MessageRoutingLogTracker.log(entry.messageID, "$timeoutReason. Routing via Local Wi-Fi LAN (Router / mDNS)...")
+                        val lanSent = wifiLan.sendPrivateMessage(entry.content, lanKey, entry.nickname, entry.messageID)
+                        if (lanSent) {
+                            Log.i("TRANSPORT_CHECK", ">>> FLUSHED VIA LOCAL WIFI LAN to $lanKey msg_id=${entry.messageID.take(8)} <<<")
+                            MessageRoutingLogTracker.log(entry.messageID, "Sent directly via Local Wi-Fi LAN (Router / mDNS) to $lanKey")
+                            sentViaLocal = true
+                            iterator.remove()
+                        } else {
+                            MessageRoutingLogTracker.log(entry.messageID, "Local Wi-Fi LAN send failed. Checking Wi-Fi Direct...")
+                        }
+                    }
+
+                    if (!sentViaLocal && p2pKey != null) {
+                        MessageRoutingLogTracker.log(entry.messageID, "Routing via Wi-Fi Direct (P2P)...")
+                        val p2pSent = wifiDirect.sendPrivateMessage(entry.content, p2pKey, entry.nickname, entry.messageID)
+                        if (p2pSent) {
+                            Log.i("TRANSPORT_CHECK", ">>> FLUSHED VIA WI-FI DIRECT to $p2pKey msg_id=${entry.messageID.take(8)} <<<")
+                            MessageRoutingLogTracker.log(entry.messageID, "Sent directly via Wi-Fi Direct to $p2pKey")
+                            sentViaLocal = true
+                            iterator.remove()
+                        }
+                    }
+
+                    if (!sentViaLocal) {
+                        if (nostrTarget != null && canSendViaNostr(nostrTarget) && ContactIdentityResolver.nostrPubkeyHex(nostrTarget) != null) {
+                            Log.i("TRANSPORT_CHECK", ">>> FLUSHING OUTBOX VIA NOSTR to $nostrTarget msg_id=${entry.messageID.take(8)} <<<")
+                            MessageRoutingLogTracker.log(entry.messageID, "$timeoutReason. Dispatching via Nostr internet relays...")
+                            nostr.sendPrivateMessage(entry.content, nostrTarget, entry.nickname, entry.messageID)
+                            iterator.remove()
+                        }
+                    }
                 } else if (meshTarget != null && !mesh.hasEstablishedSession(meshTarget) && isMeshLive) {
                     MessageRoutingLogTracker.log(entry.messageID, "BLE peer detected ($meshTarget). Initiating Noise handshake...")
                     mesh.initiateNoiseHandshake(meshTarget)

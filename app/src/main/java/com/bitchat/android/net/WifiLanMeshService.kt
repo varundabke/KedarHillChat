@@ -159,22 +159,40 @@ class WifiLanMeshService private constructor(private val context: Context) : Tra
 
     fun hasPeer(peerID: String): Boolean {
         val clean = peerID.removePrefix("contact_").removePrefix("nostr_").trim().lowercase()
+        val canonical = ContactDirectory.canonicalConversationId(peerID).removePrefix("contact_")
         val mappedBle = com.bitchat.android.favorites.FavoritesPersistenceService.shared.findPeerIDForNostrPubkey(clean)
             ?: com.bitchat.android.favorites.FavoritesPersistenceService.shared.findPeerIDForNostrPubkey(peerID)
         val mappedNostr = com.bitchat.android.favorites.FavoritesPersistenceService.shared.findNostrPubkeyForPeerID(clean)
             ?: com.bitchat.android.favorites.FavoritesPersistenceService.shared.findNostrPubkeyForPeerID(peerID)
+        val res = ContactDirectory.resolve(peerID)
 
-        return discoveredPeers.containsKey(clean)
-            || discoveredPeers.containsKey(clean.take(16))
-            || (mappedBle != null && (discoveredPeers.containsKey(mappedBle.lowercase()) || discoveredPeers.containsKey(mappedBle.take(16).lowercase())))
-            || (mappedNostr != null && (discoveredPeers.containsKey(mappedNostr.lowercase()) || discoveredPeers.containsKey(mappedNostr.take(16).lowercase())))
+        val keysToCheck = listOfNotNull(
+            clean,
+            clean.take(16),
+            canonical,
+            canonical.take(16),
+            mappedBle?.lowercase(),
+            mappedBle?.take(16)?.lowercase(),
+            mappedNostr?.lowercase(),
+            mappedNostr?.take(16)?.lowercase(),
+            res.meshPeerID?.lowercase(),
+            res.meshPeerID?.take(16)?.lowercase(),
+            res.noiseKeyHex?.lowercase(),
+            res.noiseKeyHex?.take(16)?.lowercase()
+        ).distinct()
+
+        return keysToCheck.any { discoveredPeers.containsKey(it) }
     }
 
     fun getDiscoveredPeers(): List<PeerEndpoint> = discoveredPeers.values.toList()
 
     private fun initTcpServer(): Boolean {
         return try {
-            val srv = ServerSocket(0).apply { reuseAddress = true }
+            val srv = try {
+                ServerSocket(DEFAULT_PORT).apply { reuseAddress = true }
+            } catch (_: Exception) {
+                ServerSocket(0).apply { reuseAddress = true }
+            }
             serverSocket = srv
             localPort = srv.localPort
             Log.i(TAG, "Wi-Fi LAN TCP Server listening on port $localPort")
@@ -228,6 +246,17 @@ class WifiLanMeshService private constructor(private val context: Context) : Tra
     private fun onPacketReceived(packet: BitchatPacket, fromAddress: InetAddress) {
         val senderHex = packet.senderID.joinToString("") { "%02x".format(it) }
         Log.i(TAG, "Received Wi-Fi LAN packet from $senderHex via ${fromAddress.hostAddress} (${packet.payload.size} bytes)")
+
+        val ep = PeerEndpoint(
+            peerID = senderHex,
+            host = fromAddress,
+            port = DEFAULT_PORT,
+            serviceName = "LAN_${senderHex.take(8)}"
+        )
+        discoveredPeers[senderHex] = ep
+        if (senderHex.length >= 16) {
+            discoveredPeers[senderHex.take(16)] = ep
+        }
 
         // 1. Bridge to other transports
         TransportBridgeService.broadcast("LAN", RoutedPacket(packet))
@@ -507,15 +536,29 @@ class WifiLanMeshService private constructor(private val context: Context) : Tra
 
     fun sendPrivateMessage(content: String, toPeerID: String, recipientNickname: String?, messageID: String): Boolean {
         val clean = toPeerID.removePrefix("contact_").removePrefix("nostr_").trim().lowercase()
+        val canonical = ContactDirectory.canonicalConversationId(toPeerID).removePrefix("contact_")
         val mappedBle = com.bitchat.android.favorites.FavoritesPersistenceService.shared.findPeerIDForNostrPubkey(clean)
             ?: com.bitchat.android.favorites.FavoritesPersistenceService.shared.findPeerIDForNostrPubkey(toPeerID)
         val mappedNostr = com.bitchat.android.favorites.FavoritesPersistenceService.shared.findNostrPubkeyForPeerID(clean)
             ?: com.bitchat.android.favorites.FavoritesPersistenceService.shared.findNostrPubkeyForPeerID(toPeerID)
+        val res = ContactDirectory.resolve(toPeerID)
 
-        val endpoint = discoveredPeers[clean]
-            ?: discoveredPeers[clean.take(16)]
-            ?: mappedBle?.let { discoveredPeers[it.lowercase()] ?: discoveredPeers[it.take(16).lowercase()] }
-            ?: mappedNostr?.let { discoveredPeers[it.lowercase()] ?: discoveredPeers[it.take(16).lowercase()] }
+        val keysToCheck = listOfNotNull(
+            clean,
+            clean.take(16),
+            canonical,
+            canonical.take(16),
+            mappedBle?.lowercase(),
+            mappedBle?.take(16)?.lowercase(),
+            mappedNostr?.lowercase(),
+            mappedNostr?.take(16)?.lowercase(),
+            res.meshPeerID?.lowercase(),
+            res.meshPeerID?.take(16)?.lowercase(),
+            res.noiseKeyHex?.lowercase(),
+            res.noiseKeyHex?.take(16)?.lowercase()
+        ).distinct()
+
+        val endpoint = keysToCheck.firstNotNullOfOrNull { discoveredPeers[it] }
             ?: return false
 
         try {
