@@ -612,13 +612,64 @@ def main():
     parser.add_argument("--samsung", default=DEFAULT_SAMSUNG, help="Samsung device serial")
     parser.add_argument("--pixel", default=DEFAULT_PIXEL, help="Pixel device serial")
     parser.add_argument("--verbose", action="store_true", help="Enable verbose logging")
+    parser.add_argument("--case", type=int, default=None, help="Run only a specific test case (e.g. --case 10 for Wi-Fi Direct)")
     args = parser.parse_args()
 
     print("\n" + "=" * 80)
     print("  BITCHAT PHYSICAL DEVICE COMPREHENSIVE MATRIX TEST SUITE")
     print(f"  Samsung Serial: {args.samsung} (varundabke@gmail.com)")
     print(f"  Pixel Serial:   {args.pixel} (varunautomation9@gmail.com)")
+    if args.case:
+        print(f"  Single Case Mode: Executing ONLY Case {args.case}")
     print("=" * 80)
+
+    all_results = []
+
+    # If running a single case
+    if args.case is not None:
+        c = args.case
+        if c == 1:
+            all_results.append(run_scenario("Case 1: Both BT ON (BLE Mesh Direct)", args.samsung, args.pixel, True, True, args.verbose))
+        elif c == 2:
+            all_results.append(run_scenario("Case 2: Samsung BT OFF, Pixel BT ON (Nostr Fallback)", args.samsung, args.pixel, False, True, args.verbose))
+        elif c == 3:
+            all_results.append(run_scenario("Case 3: Samsung BT ON, Pixel BT OFF (Nostr Fallback)", args.samsung, args.pixel, True, False, args.verbose))
+        elif c == 4:
+            all_results.append(run_scenario("Case 4: Both BT OFF (Pure Nostr Internet)", args.samsung, args.pixel, False, False, args.verbose))
+        elif c == 5:
+            all_results.append(run_case_5_bt_cold_launch_recovery(args.samsung, args.pixel))
+        elif c == 6:
+            all_results.append(run_case_6_all_offline_cold_launch_recovery(args.samsung, args.pixel))
+        elif c == 7:
+            all_results.append(run_case_7_email_display_inbox_and_notifications(args.samsung, args.pixel))
+        elif c == 8:
+            all_results.append(run_case_8_offline_relay_store_and_forward(args.samsung, args.pixel))
+        elif c == 9:
+            all_results.append(run_case_9_local_wifi_router_lan_transport(args.samsung, args.pixel))
+        elif c == 10:
+            all_results.append(run_case_10_wifi_direct_p2p_transport(args.samsung, args.pixel))
+        elif c == 11:
+            all_results.append(run_case_11_receiver_ble_off_sender_both_on(args.samsung, args.pixel))
+        elif c == 12:
+            all_results.append(run_case_12_receiver_ble_and_wifi_off_sender_both_on(args.samsung, args.pixel))
+        elif c == 13:
+            all_results.append(run_case_13_reverse_progressive_radio_ramp_up(args.samsung, args.pixel))
+        else:
+            print(f"Unknown case: {c}. Valid cases are 1-13.")
+            return
+
+        print("\n" + "=" * 80)
+        print(f"  SINGLE CASE SUMMARY (CASE {c})")
+        print("=" * 80)
+        for r in all_results:
+            s1 = "PASS" if r["step1_send_samsung_to_pixel"] else "FAIL"
+            s2 = "PASS" if r["step2_recv_pixel"] else "FAIL"
+            s3 = "PASS" if r["step3_reply_pixel_to_samsung"] else "FAIL"
+            s4 = "PASS" if r["step4_recv_samsung"] else "FAIL"
+            status = "[PASS]" if (s1 == "PASS" and s2 == "PASS" and s3 == "PASS" and s4 == "PASS") else "[FAIL]"
+            print(f"{r['scenario']:<95} | {s1:<6} | {s2:<8} | {s3:<6} | {s4:<8} | {status}")
+        print("=" * 145 + "\n")
+        return
 
     # Ensure Wi-Fi is enabled initially
     set_wifi(args.samsung, True)
@@ -727,7 +778,8 @@ def run_case_10_wifi_direct_p2p_transport(samsung_serial: str, pixel_serial: str
     set_bluetooth(pixel_serial, False)
     set_wifi(samsung_serial, True)
     set_wifi(pixel_serial, True)
-    time.sleep(5)
+    print("          Waiting 12s for Wi-Fi Direct P2P DNS-SD discovery & channel negotiation...")
+    time.sleep(12)
 
     # Step 2: Samsung sends message to Pixel over Wi-Fi Direct
     msg_id = f"msg_p2p_{int(time.time())}"

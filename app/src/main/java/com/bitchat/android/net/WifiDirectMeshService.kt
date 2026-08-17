@@ -153,6 +153,24 @@ class WifiDirectMeshService private constructor(private val context: Context) : 
 
         initTcpServer()
         setupServiceDiscovery()
+        startDiscoveryLoop()
+    }
+
+    private fun startDiscoveryLoop() {
+        scope.launch(Dispatchers.IO) {
+            while (isRunning.get()) {
+                try {
+                    val manager = wifiP2pManager
+                    val ch = channel
+                    if (manager != null && ch != null) {
+                        manager.discoverPeers(ch, null)
+                        delay(2000)
+                        manager.discoverServices(ch, null)
+                    }
+                } catch (_: Exception) { }
+                delay(8000)
+            }
+        }
     }
 
     fun stop() {
@@ -173,7 +191,15 @@ class WifiDirectMeshService private constructor(private val context: Context) : 
 
     fun hasPeer(peerID: String): Boolean {
         val clean = peerID.removePrefix("contact_").removePrefix("nostr_").trim().lowercase()
-        return discoveredPeers.containsKey(clean) || discoveredPeers.containsKey(clean.take(16))
+        val mappedBle = FavoritesPersistenceService.shared.findPeerIDForNostrPubkey(clean)
+            ?: FavoritesPersistenceService.shared.findPeerIDForNostrPubkey(peerID)
+        val mappedNostr = FavoritesPersistenceService.shared.findNostrPubkeyForPeerID(clean)
+            ?: FavoritesPersistenceService.shared.findNostrPubkeyForPeerID(peerID)
+
+        return discoveredPeers.containsKey(clean)
+            || discoveredPeers.containsKey(clean.take(16))
+            || (mappedBle != null && (discoveredPeers.containsKey(mappedBle.lowercase()) || discoveredPeers.containsKey(mappedBle.take(16).lowercase())))
+            || (mappedNostr != null && (discoveredPeers.containsKey(mappedNostr.lowercase()) || discoveredPeers.containsKey(mappedNostr.take(16).lowercase())))
     }
 
     fun getDiscoveredPeers(): List<P2pEndpoint> = discoveredPeers.values.toList()
@@ -304,10 +330,12 @@ class WifiDirectMeshService private constructor(private val context: Context) : 
         val manager = wifiP2pManager ?: return
         val ch = channel ?: return
 
+        val nostrPub = runCatching { com.bitchat.android.nostr.NostrIdentityBridge.getCurrentNostrIdentity(context)?.publicKeyHex }.getOrNull() ?: ""
         val txtRecord = mutableMapOf(
             "peer_id" to myPeerID,
             "nickname" to AppStateStore.nickname.value,
-            "port" to localPort.toString()
+            "port" to localPort.toString(),
+            "nostr_pubkey" to nostrPub
         )
 
         val serviceInfo = WifiP2pDnsSdServiceInfo.newInstance(
@@ -333,6 +361,7 @@ class WifiDirectMeshService private constructor(private val context: Context) : 
             { fullDomainName, txtRecordMap, srcDevice ->
                 val peerID = txtRecordMap["peer_id"] ?: return@setDnsSdResponseListeners
                 val nick = txtRecordMap["nickname"]
+                val nostrPub = txtRecordMap["nostr_pubkey"]
                 val portStr = txtRecordMap["port"]?.toIntOrNull() ?: DEFAULT_P2P_PORT
 
                 val endpoint = P2pEndpoint(
@@ -342,9 +371,35 @@ class WifiDirectMeshService private constructor(private val context: Context) : 
                     port = portStr,
                     nickname = nick
                 )
-                discoveredPeers[peerID] = endpoint
-                discoveredPeers[peerID.take(16)] = endpoint
-                Log.i(TAG, "Registered Wi-Fi Direct peer: $peerID (${srcDevice.deviceName})")
+                val clean = peerID.trim().lowercase()
+                discoveredPeers[clean] = endpoint
+                discoveredPeers[clean.take(16)] = endpoint
+                if (!nostrPub.isNullOrBlank()) {
+                    val np = nostrPub.trim().lowercase()
+                    discoveredPeers[np] = endpoint
+                    discoveredPeers[np.take(16)] = endpoint
+                    FavoritesPersistenceService.shared.updateNostrPublicKeyForPeerID(clean, np)
+                    FavoritesPersistenceService.shared.updateNostrPublicKeyForPeerID(clean.take(16), np)
+                }
+                nick?.let {
+                    com.bitchat.android.nostr.GeohashAliasRegistry.putNickname(clean, it)
+                }
+                Log.i(TAG, "Registered Wi-Fi Direct peer: $clean (${srcDevice.deviceName} / ${srcDevice.deviceAddress})")
+
+                // Auto-initiate P2P connection to form group
+                if (currentGroup == null && !isGroupOwner) {
+                    val config = WifiP2pConfig().apply {
+                        deviceAddress = srcDevice.deviceAddress
+                    }
+                    manager.connect(ch, config, object : WifiP2pManager.ActionListener {
+                        override fun onSuccess() {
+                            Log.i(TAG, "Wi-Fi Direct P2P connection initiated to ${srcDevice.deviceAddress}")
+                        }
+                        override fun onFailure(reason: Int) {
+                            Log.w(TAG, "Wi-Fi Direct P2P connection failed: $reason")
+                        }
+                    })
+                }
             }
         )
 
@@ -363,6 +418,14 @@ class WifiDirectMeshService private constructor(private val context: Context) : 
             override fun onFailure(reason: Int) {
                 Log.w(TAG, "addServiceRequest failed: $reason")
             }
+        })
+
+        // Also trigger radio peer scan
+        manager.discoverPeers(ch, object : WifiP2pManager.ActionListener {
+            override fun onSuccess() {
+                Log.i(TAG, "Wi-Fi Direct discoverPeers initiated")
+            }
+            override fun onFailure(reason: Int) { }
         })
     }
 
@@ -406,7 +469,16 @@ class WifiDirectMeshService private constructor(private val context: Context) : 
 
     fun sendPrivateMessage(content: String, toPeerID: String, recipientNickname: String?, messageID: String): Boolean {
         val clean = toPeerID.removePrefix("contact_").removePrefix("nostr_").trim().lowercase()
-        val endpoint = discoveredPeers[clean] ?: discoveredPeers[clean.take(16)] ?: return false
+        val mappedBle = FavoritesPersistenceService.shared.findPeerIDForNostrPubkey(clean)
+            ?: FavoritesPersistenceService.shared.findPeerIDForNostrPubkey(toPeerID)
+        val mappedNostr = FavoritesPersistenceService.shared.findNostrPubkeyForPeerID(clean)
+            ?: FavoritesPersistenceService.shared.findNostrPubkeyForPeerID(toPeerID)
+
+        val endpoint = discoveredPeers[clean]
+            ?: discoveredPeers[clean.take(16)]
+            ?: (mappedBle?.let { discoveredPeers[it.lowercase()] ?: discoveredPeers[it.take(16).lowercase()] })
+            ?: (mappedNostr?.let { discoveredPeers[it.lowercase()] ?: discoveredPeers[it.take(16).lowercase()] })
+            ?: return false
 
         try {
             val pm = PrivateMessagePacket(messageID = messageID, content = content)
