@@ -225,6 +225,26 @@ class FavoritesPersistenceService private constructor(private val context: Conte
         return null
     }
 
+    /** Resolve Nostr pubkey for a given nickname/email. */
+    fun findNostrPubkeyForNickname(nickname: String): String? {
+        val target = nickname.trim().lowercase()
+        if (target.isBlank()) return null
+        favorites.values.firstOrNull { relationship ->
+            relationship.peerNickname.trim().lowercase() == target
+        }?.let { return it.peerNostrPublicKey }
+        return null
+    }
+
+    /** Resolve mesh peerID for a given nickname/email. */
+    fun findPeerIDForNickname(nickname: String): String? {
+        val target = nickname.trim().lowercase()
+        if (target.isBlank()) return null
+        favorites.values.firstOrNull { relationship ->
+            relationship.peerNickname.trim().lowercase() == target
+        }?.let { return ContactIdentityResolver.peerIdForNoiseKey(it.peerNoisePublicKey) }
+        return null
+    }
+
 
     /** Resolve Nostr pubkey via current peerID mapping or stored Noise identity. */
     fun findNostrPubkeyForPeerID(peerID: String): String? {

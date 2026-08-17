@@ -131,16 +131,38 @@ fun ConversationsInboxScreen(
 
             val isKedarVerified = emailFromNick.contains("@") || favRelationship?.isMutual == true
 
-            convMap[convId] = ConversationItem(
-                peerID = convId,
-                displayName = emailFromNick,
-                lastMessage = lastMsg?.content ?: "",
-                timestamp = lastMsg?.timestamp?.time,
-                unreadCount = unreadCount,
-                isMeshOnline = isOnline,
-                hasNostr = hasNostr,
-                isKedarVerified = isKedarVerified
-            )
+            val canonicalId = ContactDirectory.canonicalConversationId(convId)
+            val groupKey = if (candidateEmail != null && candidateEmail.contains("@")) {
+                "email:${candidateEmail.lowercase()}"
+            } else {
+                canonicalId
+            }
+
+            val existing = convMap[groupKey]
+            if (existing == null) {
+                convMap[groupKey] = ConversationItem(
+                    peerID = canonicalId,
+                    displayName = emailFromNick,
+                    lastMessage = lastMsg?.content ?: "",
+                    timestamp = lastMsg?.timestamp?.time,
+                    unreadCount = unreadCount,
+                    isMeshOnline = isOnline,
+                    hasNostr = hasNostr,
+                    isKedarVerified = isKedarVerified
+                )
+            } else {
+                val isNewer = (lastMsg?.timestamp?.time ?: 0L) >= (existing.timestamp ?: 0L)
+                convMap[groupKey] = existing.copy(
+                    peerID = if (canonicalId.startsWith("contact_")) canonicalId else existing.peerID,
+                    displayName = if (existing.displayName.contains("@")) existing.displayName else emailFromNick,
+                    lastMessage = if (isNewer) (lastMsg?.content ?: existing.lastMessage) else existing.lastMessage,
+                    timestamp = if (isNewer) (lastMsg?.timestamp?.time ?: existing.timestamp) else existing.timestamp,
+                    unreadCount = existing.unreadCount + unreadCount,
+                    isMeshOnline = existing.isMeshOnline || isOnline,
+                    hasNostr = existing.hasNostr || hasNostr,
+                    isKedarVerified = existing.isKedarVerified || isKedarVerified
+                )
+            }
         }
 
         // 2. Add saved favorites / contacts that might not have chat messages yet
@@ -155,19 +177,21 @@ fun ConversationsInboxScreen(
             val peerId = ContactIdentityResolver.peerIdForNoiseKey(fav.peerNoisePublicKey)
             val convId = "contact_${noiseHex.take(16)}"
             
-            if (!convMap.containsKey(convId) && !convMap.containsKey(peerId) && !convMap.containsKey(noiseHex)) {
+            val aliasEmail = GeohashAliasRegistry.getNickname(noiseHex)
+                ?: GeohashAliasRegistry.getNickname(peerId)
+                ?: (fav.peerNostrPublicKey?.let { GeohashAliasRegistry.getNickname(it) })
+            val display = when {
+                aliasEmail != null && aliasEmail.contains("@") && aliasEmail != myEmail -> aliasEmail
+                fav.peerNickname.contains("@") && fav.peerNickname != myEmail -> fav.peerNickname
+                aliasEmail != null && aliasEmail != myEmail -> aliasEmail
+                fav.peerNickname.isNotBlank() && !fav.peerNickname.equals("Unknown", ignoreCase = true) && fav.peerNickname != myEmail -> fav.peerNickname
+                else -> peerId
+            }
+            val groupKey = if (display.contains("@")) "email:${display.lowercase()}" else convId
+
+            if (!convMap.containsKey(groupKey)) {
                 val isOnline = connectedPeers.contains(peerId) || connectedPeers.contains(noiseHex)
-                val aliasEmail = GeohashAliasRegistry.getNickname(noiseHex)
-                    ?: GeohashAliasRegistry.getNickname(peerId)
-                    ?: (fav.peerNostrPublicKey?.let { GeohashAliasRegistry.getNickname(it) })
-                val display = when {
-                    aliasEmail != null && aliasEmail.contains("@") && aliasEmail != myEmail -> aliasEmail
-                    fav.peerNickname.contains("@") && fav.peerNickname != myEmail -> fav.peerNickname
-                    aliasEmail != null && aliasEmail != myEmail -> aliasEmail
-                    fav.peerNickname.isNotBlank() && !fav.peerNickname.equals("Unknown", ignoreCase = true) && fav.peerNickname != myEmail -> fav.peerNickname
-                    else -> peerId
-                }
-                convMap[convId] = ConversationItem(
+                convMap[groupKey] = ConversationItem(
                     peerID = convId,
                     displayName = display,
                     lastMessage = null,

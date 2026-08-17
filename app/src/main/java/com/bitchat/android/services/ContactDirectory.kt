@@ -42,25 +42,65 @@ object ContactDirectory {
         val value = peerOrConversationID.trim()
         if (ContactIdentityResolver.isContactConversationId(value)) return value.lowercase()
 
+        val clean = value.removePrefix("contact_").removePrefix("nostr_").removePrefix("nostr:").trim().lowercase()
+
+        // 1. Direct Noise key check
         noiseKeyForAlias(value)?.let {
             return ContactIdentityResolver.contactConversationIdForNoiseKey(it)
         }
 
-        if (ContactIdentityResolver.isMeshPeerId(value)) {
-            favoriteForMeshPeerID(value)?.peerNoisePublicKey?.let {
+        // 2. Favorite by Mesh Peer ID or mapped Peer ID
+        if (ContactIdentityResolver.isMeshPeerId(value) || ContactIdentityResolver.isMeshPeerId(clean)) {
+            val meshId = if (ContactIdentityResolver.isMeshPeerId(value)) value else clean
+            favoriteForMeshPeerID(meshId)?.peerNoisePublicKey?.let {
                 return ContactIdentityResolver.contactConversationIdForNoiseKey(it)
             }
-        }
-
-        if (ContactIdentityResolver.isNostrAlias(value)) {
-            nostrPubkeyHexForAlias(value)?.let { pubHex ->
-                findFavoriteByNostrHex(pubHex)?.peerNoisePublicKey?.let {
+            val mappedNostr = runCatching {
+                FavoritesPersistenceService.shared.findNostrPubkeyForPeerID(meshId)
+                    ?: com.bitchat.android.nostr.GeohashAliasRegistry.get(meshId)
+            }.getOrNull()
+            if (mappedNostr != null) {
+                findFavoriteByNostrHex(ContactIdentityResolver.nostrPubkeyHex(mappedNostr) ?: mappedNostr)?.peerNoisePublicKey?.let {
                     return ContactIdentityResolver.contactConversationIdForNoiseKey(it)
                 }
             }
+            return "contact_${meshId.take(16).lowercase()}"
         }
 
-        return value
+        // 3. Nostr alias or pubkey (npub or 64-hex)
+        if (ContactIdentityResolver.isNostrAlias(value) || clean.startsWith("npub") || clean.length == 64) {
+            val pubHex = nostrPubkeyHexForAlias(value) ?: (if (clean.length == 64) clean else ContactIdentityResolver.nostrPubkeyHex(clean))
+            if (pubHex != null) {
+                findFavoriteByNostrHex(pubHex)?.peerNoisePublicKey?.let {
+                    return ContactIdentityResolver.contactConversationIdForNoiseKey(it)
+                }
+                val mappedBle = runCatching {
+                    FavoritesPersistenceService.shared.findPeerIDForNostrPubkey(pubHex)
+                        ?: FavoritesPersistenceService.shared.findPeerIDForNostrPubkey(clean)
+                }.getOrNull()
+                if (mappedBle != null) {
+                    favoriteForMeshPeerID(mappedBle)?.peerNoisePublicKey?.let {
+                        return ContactIdentityResolver.contactConversationIdForNoiseKey(it)
+                    }
+                    return "contact_${mappedBle.take(16).lowercase()}"
+                }
+                return "contact_${pubHex.take(16).lowercase()}"
+            }
+        }
+
+        // 4. Nickname / Email mapping
+        if (value.contains("@")) {
+            val mappedNostr = runCatching { FavoritesPersistenceService.shared.findNostrPubkeyForNickname(value) }.getOrNull()
+            val mappedPeer = runCatching { FavoritesPersistenceService.shared.findPeerIDForNickname(value) }.getOrNull()
+            if (mappedPeer != null) {
+                return canonicalConversationId(mappedPeer)
+            }
+            if (mappedNostr != null) {
+                return canonicalConversationId(mappedNostr)
+            }
+        }
+
+        return if (clean.length >= 16) "contact_${clean.take(16)}" else value
     }
 
     fun resolve(peerOrConversationID: String): ContactResolution {

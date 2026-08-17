@@ -1763,7 +1763,19 @@ fun PrivateChatSheet(
     }
 
     val conversationID = contactResolution.conversationID
-    val messages = privateChats[conversationID] ?: privateChats[peerID] ?: emptyList()
+    val canonicalConvID = ContactDirectory.canonicalConversationId(conversationID)
+    val messages = remember(privateChats, conversationID, peerID, canonicalConvID) {
+        val matches = privateChats.entries.filter { (k, _) ->
+            ContactDirectory.canonicalConversationId(k).equals(canonicalConvID, ignoreCase = true) ||
+            ContactDirectory.canonicalConversationId(k).equals(conversationID, ignoreCase = true) ||
+            ContactDirectory.canonicalConversationId(k).equals(peerID, ignoreCase = true)
+        }.flatMap { it.value }
+        if (matches.isNotEmpty()) {
+            matches.distinctBy { it.id }.sortedBy { it.timestamp.time }
+        } else {
+            privateChats[conversationID] ?: privateChats[peerID] ?: emptyList()
+        }
+    }
     val sessionState = resolveConversationSessionState(
         conversationID = peerID,
         activeMeshPeerID = activeMeshPeerID,
