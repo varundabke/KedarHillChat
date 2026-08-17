@@ -14,6 +14,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -197,23 +199,33 @@ class MessageRouter private constructor(
                 return RouteResult.NOSTR
             }
             return RouteResult.DROPPED
-        } else if (nostrTarget != null && canSendViaNostr(nostrTarget) && ContactIdentityResolver.nostrPubkeyHex(nostrTarget) != null) {
-            Log.i("TRANSPORT_CHECK", ">>> PEER NOT ON BLE/LAN MESH - SENT VIA NOSTR to $nostrTarget msg_id=${messageID.take(8)} <<<")
-            MessageRoutingLogTracker.log(messageID, "BLE/LAN peer not in local range. Routing via Nostr internet relays...")
-            nostr.sendPrivateMessage(content, nostrTarget, recipientNickname, messageID)
-            return RouteResult.NOSTR
-        } else if (isBtOn) {
-            // BLE is on but no Nostr mapping exists; queue for BLE mesh discovery
-            Log.i("TRANSPORT_CHECK", ">>> BLUETOOTH ACTIVE - QUEUING PM FOR MESH DISCOVERY (${conversationID.take(16)}) msg_id=${messageID.take(8)} <<<")
-            MessageRoutingLogTracker.log(messageID, "BLE peer not currently discovered. Enqueued in BLE Store-and-Forward Outbox...")
-            enqueue(conversationID, QueuedMessage(content, recipientNickname, messageID, clock()))
-            if (meshTarget != null) {
-                MessageRoutingLogTracker.log(messageID, "Initiating handshake with target $meshTarget")
-                mesh.initiateNoiseHandshake(meshTarget)
-                kickHandshake(conversationID, meshTarget, immediate = true)
-            }
-            return RouteResult.QUEUED
         } else {
+            // BLE peer is not in direct range and not found on Local Wi-Fi LAN - try fast on-demand Wi-Fi Direct burst probe
+            val discoveredKey: String? = runBlocking {
+                withTimeoutOrNull(6000) {
+                    wifiDirect.triggerOnDemandScan()
+                    for (i in 0 until 30) {
+                        delay(200)
+                        val found = targetCandidates.firstOrNull { wifiDirect.hasPeer(it) }
+                        if (found != null) return@withTimeoutOrNull found
+                    }
+                    null
+                }
+            }
+            if (discoveredKey != null) {
+                val directSent = wifiDirect.sendPrivateMessage(content, discoveredKey, recipientNickname, messageID)
+                if (directSent) {
+                    Log.i("TRANSPORT_CHECK", ">>> SENT VIA WI-FI DIRECT to $discoveredKey msg_id=${messageID.take(8)} <<<")
+                    MessageRoutingLogTracker.log(messageID, "Routing directly via Wi-Fi Direct (P2P)...")
+                    return RouteResult.WIFI_AWARE
+                }
+            }
+            if (nostrTarget != null && canSendViaNostr(nostrTarget) && ContactIdentityResolver.nostrPubkeyHex(nostrTarget) != null) {
+                Log.i("TRANSPORT_CHECK", ">>> PEER NOT ON BLE/LAN/P2P - SENT VIA NOSTR to $nostrTarget msg_id=${messageID.take(8)} <<<")
+                MessageRoutingLogTracker.log(messageID, "Local peers not in range. Routing via Nostr internet relays...")
+                nostr.sendPrivateMessage(content, nostrTarget, recipientNickname, messageID)
+                return RouteResult.NOSTR
+            }
             val sourceGeohash = com.bitchat.android.nostr.GeohashConversationRegistry.get(toPeerID)
             if (sourceGeohash != null && com.bitchat.android.nostr.GeohashAliasRegistry.contains(toPeerID)) {
                 Log.d(TAG, "Routing PM via Nostr (geohash) to alias ${toPeerID.take(12)}… id=${messageID.take(8)}…")
@@ -226,13 +238,19 @@ class MessageRouter private constructor(
                 MessageRoutingLogTracker.log(messageID, "Error: Geohash recipient alias could not be resolved", isError = true)
                 return RouteResult.DROPPED
             }
-
-            Log.d(TAG, "Queued PM for ${conversationID} (no mesh, no Nostr mapping) msg_id=${messageID.take(8)}…")
-            MessageRoutingLogTracker.log(messageID, "Enqueued in Outbox (waiting for peer route)")
-            enqueue(conversationID, QueuedMessage(content, recipientNickname, messageID, clock()))
-            Log.d(TAG, "Initiating noise handshake after queueing PM for ${conversationID.take(16)}…")
-            if (meshTarget != null) kickHandshake(conversationID, meshTarget, immediate = true)
-            return RouteResult.QUEUED
+            if (isBtOn) {
+                // BLE is on but no Nostr mapping exists; queue for BLE mesh discovery
+                Log.i("TRANSPORT_CHECK", ">>> BLUETOOTH ACTIVE - QUEUING PM FOR MESH DISCOVERY (${conversationID.take(16)}) msg_id=${messageID.take(8)} <<<")
+                MessageRoutingLogTracker.log(messageID, "BLE peer not currently discovered. Enqueued in BLE Store-and-Forward Outbox...")
+                enqueue(conversationID, QueuedMessage(content, recipientNickname, messageID, clock()))
+                if (meshTarget != null) {
+                    MessageRoutingLogTracker.log(messageID, "Initiating handshake with target $meshTarget")
+                    mesh.initiateNoiseHandshake(meshTarget)
+                    kickHandshake(conversationID, meshTarget, immediate = true)
+                }
+                return RouteResult.QUEUED
+            }
+            return RouteResult.DROPPED
         }
     }
 

@@ -778,8 +778,8 @@ def run_case_10_wifi_direct_p2p_transport(samsung_serial: str, pixel_serial: str
     set_bluetooth(pixel_serial, False)
     set_wifi(samsung_serial, True)
     set_wifi(pixel_serial, True)
-    print("          Waiting 12s for Wi-Fi Direct P2P DNS-SD discovery & channel negotiation...")
-    time.sleep(12)
+    print("          Waiting 16s for Wi-Fi Direct P2P DNS-SD discovery & channel negotiation...")
+    time.sleep(16)
 
     # Step 2: Samsung sends message to Pixel over Wi-Fi Direct
     msg_id = f"msg_p2p_{int(time.time())}"

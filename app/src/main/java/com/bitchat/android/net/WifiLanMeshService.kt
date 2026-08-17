@@ -74,12 +74,13 @@ class WifiLanMeshService private constructor(private val context: Context) : Tra
     private var registrationListener: NsdManager.RegistrationListener? = null
     private var discoveryListener: NsdManager.DiscoveryListener? = null
 
-    val myPeerID: String
-        get() = try {
+    val myPeerID: String by lazy {
+        try {
             EncryptionService(context).getIdentityFingerprint().take(16)
         } catch (_: Exception) {
             "anon_local_lan"
         }
+    }
 
     fun start() {
         if (!isRunning.compareAndSet(false, true)) return

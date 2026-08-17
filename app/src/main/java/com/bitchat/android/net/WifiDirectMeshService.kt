@@ -94,12 +94,13 @@ class WifiDirectMeshService private constructor(private val context: Context) : 
 
     private var serviceRequest: WifiP2pDnsSdServiceRequest? = null
 
-    val myPeerID: String
-        get() = try {
+    val myPeerID: String by lazy {
+        try {
             EncryptionService(context).getIdentityFingerprint().take(16)
         } catch (_: Exception) {
             "p2p_${android.os.Process.myPid()}"
         }
+    }
 
     private val p2pReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context?, intent: Intent?) {
@@ -108,6 +109,9 @@ class WifiDirectMeshService private constructor(private val context: Context) : 
                     val state = intent.getIntExtra(WifiP2pManager.EXTRA_WIFI_STATE, -1)
                     val enabled = (state == WifiP2pManager.WIFI_P2P_STATE_ENABLED)
                     Log.i(TAG, "Wi-Fi P2P state changed: ${if (enabled) "ENABLED" else "DISABLED"}")
+                    if (enabled) {
+                        setupServiceDiscovery()
+                    }
                 }
                 WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION -> {
                     val networkInfo = intent.getParcelableExtra<NetworkInfo>(WifiP2pManager.EXTRA_NETWORK_INFO)
@@ -118,7 +122,16 @@ class WifiDirectMeshService private constructor(private val context: Context) : 
                     }
                 }
                 WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION -> {
-                    // Peers updated
+                    val manager = wifiP2pManager
+                    val ch = channel
+                    if (manager != null && ch != null) {
+                        manager.requestPeers(ch) { peers ->
+                            for (device in peers.deviceList) {
+                                Log.i(TAG, "Wi-Fi P2P Device in radio range: ${device.deviceName} (${device.deviceAddress}) status=${device.status}")
+                            }
+                            manager.discoverServices(ch, null)
+                        }
+                    }
                 }
             }
         }
@@ -159,16 +172,49 @@ class WifiDirectMeshService private constructor(private val context: Context) : 
     private fun startDiscoveryLoop() {
         scope.launch(Dispatchers.IO) {
             while (isRunning.get()) {
-                try {
-                    val manager = wifiP2pManager
-                    val ch = channel
-                    if (manager != null && ch != null) {
-                        manager.discoverPeers(ch, null)
-                        delay(2000)
-                        manager.discoverServices(ch, null)
-                    }
-                } catch (_: Exception) { }
-                delay(8000)
+                // If already connected in a P2P group or sockets active, skip scan to preserve battery
+                if (currentGroup == null && activeSockets.isEmpty()) {
+                    try {
+                        val manager = wifiP2pManager
+                        val ch = channel
+                        if (manager != null && ch != null) {
+                            manager.discoverPeers(ch, null)
+                            delay(2000)
+                            manager.discoverServices(ch, null)
+                        }
+                    } catch (_: Exception) { }
+                }
+                delay(120_000L) // 120 seconds idle polling interval
+            }
+        }
+    }
+
+    /**
+     * Fast on-demand 3-second burst scan triggered when opening chat or sending a message.
+     */
+    fun triggerOnDemandScan() {
+        scope.launch(Dispatchers.IO) {
+            try {
+                val manager = wifiP2pManager ?: return@launch
+                var ch = channel
+                if (ch == null) {
+                    ch = manager.initialize(context, Looper.getMainLooper(), null)
+                    channel = ch
+                    setupServiceDiscovery()
+                }
+                if (ch != null) {
+                    Log.i(TAG, "Triggering fast on-demand Wi-Fi Direct burst scan...")
+                    manager.discoverPeers(ch, object : WifiP2pManager.ActionListener {
+                        override fun onSuccess() {
+                            manager.discoverServices(ch, null)
+                        }
+                        override fun onFailure(reason: Int) {
+                            manager.discoverServices(ch, null)
+                        }
+                    })
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Error triggering on-demand Wi-Fi Direct scan: ${e.message}")
             }
         }
     }
@@ -196,10 +242,13 @@ class WifiDirectMeshService private constructor(private val context: Context) : 
         val mappedNostr = FavoritesPersistenceService.shared.findNostrPubkeyForPeerID(clean)
             ?: FavoritesPersistenceService.shared.findNostrPubkeyForPeerID(peerID)
 
-        return discoveredPeers.containsKey(clean)
+        val res = discoveredPeers.containsKey(clean)
             || discoveredPeers.containsKey(clean.take(16))
             || (mappedBle != null && (discoveredPeers.containsKey(mappedBle.lowercase()) || discoveredPeers.containsKey(mappedBle.take(16).lowercase())))
             || (mappedNostr != null && (discoveredPeers.containsKey(mappedNostr.lowercase()) || discoveredPeers.containsKey(mappedNostr.take(16).lowercase())))
+
+        Log.i(TAG, "hasPeer('$clean' / mappedBle='$mappedBle') -> $res. DiscoveredPeers keys: ${discoveredPeers.keys}")
+        return res
     }
 
     fun getDiscoveredPeers(): List<P2pEndpoint> = discoveredPeers.values.toList()
@@ -243,6 +292,8 @@ class WifiDirectMeshService private constructor(private val context: Context) : 
     }
 
     private fun handleIncomingConnection(socket: Socket) {
+        val hostKey = "${socket.inetAddress.hostAddress}:$DEFAULT_P2P_PORT"
+        activeSockets[hostKey] = socket
         scope.launch(Dispatchers.IO) {
             try {
                 val input = DataInputStream(socket.getInputStream())
@@ -254,27 +305,46 @@ class WifiDirectMeshService private constructor(private val context: Context) : 
 
                     val packet = BitchatPacket.fromBinaryData(data)
                     if (packet != null) {
-                        onPacketReceived(packet, socket.inetAddress)
+                        onPacketReceived(packet, socket.inetAddress, socket)
                     }
                 }
             } catch (_: Exception) {
             } finally {
+                activeSockets.remove(hostKey)
                 runCatching { socket.close() }
             }
         }
     }
 
-    private fun onPacketReceived(packet: BitchatPacket, fromHost: InetAddress) {
+    private fun onPacketReceived(packet: BitchatPacket, fromHost: InetAddress, socket: Socket? = null) {
         val senderHex = packet.senderID.joinToString("") { "%02x".format(it) }.lowercase()
         Log.i(TAG, "Wi-Fi Direct received packet type=${packet.type} size=${packet.payload.size} from $senderHex ($fromHost)")
 
-        // Register peer endpoint
-        discoveredPeers[senderHex] = P2pEndpoint(
+        val endpoint = P2pEndpoint(
             peerID = senderHex,
             deviceAddress = "",
             host = fromHost,
             port = localPort
         )
+        discoveredPeers[senderHex] = endpoint
+        discoveredPeers[senderHex.take(16)] = endpoint
+
+        if (socket != null && socket.isConnected && !socket.isClosed) {
+            activeSockets[senderHex] = socket
+            activeSockets[senderHex.take(16)] = socket
+        }
+
+        val mappedNostr = FavoritesPersistenceService.shared.findNostrPubkeyForPeerID(senderHex)
+            ?: FavoritesPersistenceService.shared.findNostrPubkeyForPeerID(senderHex.take(16))
+        if (mappedNostr != null) {
+            val np = mappedNostr.trim().lowercase()
+            discoveredPeers[np] = endpoint
+            discoveredPeers[np.take(16)] = endpoint
+            if (socket != null && socket.isConnected && !socket.isClosed) {
+                activeSockets[np] = socket
+                activeSockets[np.take(16)] = socket
+            }
+        }
 
         try {
             val noisePayload = NoisePayload.decode(packet.payload) ?: return
@@ -344,12 +414,19 @@ class WifiDirectMeshService private constructor(private val context: Context) : 
             txtRecord
         )
 
-        manager.addLocalService(ch, serviceInfo, object : WifiP2pManager.ActionListener {
+        manager.clearLocalServices(ch, object : WifiP2pManager.ActionListener {
             override fun onSuccess() {
-                Log.i(TAG, "Wi-Fi Direct DNS-SD Local Service added successfully")
+                manager.addLocalService(ch, serviceInfo, object : WifiP2pManager.ActionListener {
+                    override fun onSuccess() {
+                        Log.i(TAG, "Wi-Fi Direct DNS-SD Local Service added successfully")
+                    }
+                    override fun onFailure(reason: Int) {
+                        Log.w(TAG, "Failed to add Wi-Fi Direct local service: $reason")
+                    }
+                })
             }
             override fun onFailure(reason: Int) {
-                Log.w(TAG, "Failed to add Wi-Fi Direct local service: $reason")
+                manager.addLocalService(ch, serviceInfo, null)
             }
         })
 
@@ -404,19 +481,26 @@ class WifiDirectMeshService private constructor(private val context: Context) : 
         )
 
         serviceRequest = WifiP2pDnsSdServiceRequest.newInstance()
-        manager.addServiceRequest(ch, serviceRequest, object : WifiP2pManager.ActionListener {
+        manager.clearServiceRequests(ch, object : WifiP2pManager.ActionListener {
             override fun onSuccess() {
-                manager.discoverServices(ch, object : WifiP2pManager.ActionListener {
+                manager.addServiceRequest(ch, serviceRequest, object : WifiP2pManager.ActionListener {
                     override fun onSuccess() {
-                        Log.i(TAG, "Wi-Fi Direct service discovery initiated")
+                        manager.discoverServices(ch, object : WifiP2pManager.ActionListener {
+                            override fun onSuccess() {
+                                Log.i(TAG, "Wi-Fi Direct service discovery initiated")
+                            }
+                            override fun onFailure(reason: Int) {
+                                Log.w(TAG, "discoverServices failed: $reason")
+                            }
+                        })
                     }
                     override fun onFailure(reason: Int) {
-                        Log.w(TAG, "discoverServices failed: $reason")
+                        Log.w(TAG, "addServiceRequest failed: $reason")
                     }
                 })
             }
             override fun onFailure(reason: Int) {
-                Log.w(TAG, "addServiceRequest failed: $reason")
+                manager.addServiceRequest(ch, serviceRequest, null)
             }
         })
 
@@ -502,11 +586,23 @@ class WifiDirectMeshService private constructor(private val context: Context) : 
             )
 
             val data = packet.toBinaryData() ?: return false
-            val targetHost = endpoint.host ?: groupOwnerAddress ?: return false
+            var targetHost = endpoint.host ?: groupOwnerAddress
+            if (targetHost == null) {
+                Log.i(TAG, "Waiting for Wi-Fi Direct group IP assignment...")
+                for (i in 0 until 15) {
+                    Thread.sleep(200)
+                    targetHost = endpoint.host ?: groupOwnerAddress
+                    if (targetHost != null) break
+                }
+            }
+            if (targetHost == null) {
+                Log.w(TAG, "Wi-Fi Direct send failed: No IP address for peer ${endpoint.peerID}")
+                return false
+            }
 
             val future = scope.async(Dispatchers.IO) {
                 try {
-                    val socket = getOrCreateSocket(targetHost, endpoint.port) ?: return@async false
+                    val socket = getOrCreateSocket(targetHost, endpoint.port, endpoint.peerID) ?: return@async false
                     val out = DataOutputStream(socket.getOutputStream())
                     out.writeInt(data.size)
                     out.write(data)
@@ -533,7 +629,13 @@ class WifiDirectMeshService private constructor(private val context: Context) : 
         }
     }
 
-    private fun getOrCreateSocket(host: InetAddress, port: Int): Socket? {
+    private fun getOrCreateSocket(host: InetAddress, port: Int, peerID: String? = null): Socket? {
+        if (peerID != null) {
+            val s = activeSockets[peerID] ?: activeSockets[peerID.take(16)]
+            if (s != null && s.isConnected && !s.isClosed && !s.isOutputShutdown) {
+                return s
+            }
+        }
         val key = "${host.hostAddress}:$port"
         val existing = activeSockets[key]
         if (existing != null && existing.isConnected && !existing.isClosed && !existing.isOutputShutdown) {
@@ -546,10 +648,12 @@ class WifiDirectMeshService private constructor(private val context: Context) : 
             socket.soTimeout = 5000
             socket.connect(InetSocketAddress(host, port), 2000)
             activeSockets[key] = socket
+            if (peerID != null) activeSockets[peerID] = socket
             socket
         } catch (e: Exception) {
             Log.w(TAG, "Failed to connect to Wi-Fi Direct peer at $key: ${e.message}")
             activeSockets.remove(key)
+            if (peerID != null) activeSockets.remove(peerID)
             null
         }
     }
