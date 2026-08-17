@@ -73,12 +73,12 @@ android {
         }
     }
 
-    // APK splits for GitHub releases - creates arm64, x86_64, and universal APKs
-    // AAB for Play Store handles architecture distribution automatically
-    // Auto-detects: splits enabled for assemble tasks, disabled for bundle tasks
-    // Works in Android Studio GUI and CLI without needing extra properties
+    // APK splits for GitHub releases - creates per-ABI APKs for smaller download sizes.
+    // Debug builds always produce a single universal APK to keep local dev builds fast.
+    // Release assemble tasks get the full split set; bundle tasks (AAB) never need splits.
     val enableSplits = gradle.startParameter.taskNames.any { taskName ->
         taskName.contains("assemble", ignoreCase = true) &&
+        taskName.contains("release", ignoreCase = true) &&
         !taskName.contains("bundle", ignoreCase = true)
     }
 
