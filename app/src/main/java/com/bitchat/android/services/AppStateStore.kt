@@ -26,6 +26,10 @@ object AppStateStore {
     private val _peers = MutableStateFlow<List<String>>(emptyList())
     val peers: StateFlow<List<String>> = _peers.asStateFlow()
 
+    // Reachable transports per peer identifier
+    private val _peerReachability = MutableStateFlow<Map<String, Set<PeerReachabilityTracker.Transport>>>(emptyMap())
+    val peerReachability: StateFlow<Map<String, Set<PeerReachabilityTracker.Transport>>> = _peerReachability.asStateFlow()
+
     // Public mesh timeline messages (non-channel)
     private val _publicMessages = MutableStateFlow<List<BitchatMessage>>(emptyList())
     val publicMessages: StateFlow<List<BitchatMessage>> = _publicMessages.asStateFlow()
@@ -174,6 +178,10 @@ object AppStateStore {
             directPeerIdsByTransport.remove(transportId)
             publishDirectPeersLocked()
         }
+    }
+
+    fun setReachabilitySnapshot(snapshot: Map<String, Set<PeerReachabilityTracker.Transport>>) {
+        _peerReachability.value = snapshot
     }
 
     /** Union of direct peers across all transports. */

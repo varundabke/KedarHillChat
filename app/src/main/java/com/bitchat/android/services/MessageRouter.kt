@@ -121,28 +121,17 @@ class MessageRouter private constructor(
     }
 
     fun sendPrivate(content: String, toPeerID: String, recipientNickname: String, messageID: String): RouteResult {
-        val resolution = ContactDirectory.resolve(toPeerID)
-        val conversationID = resolution.conversationID
-        val meshTarget = resolution.meshPeerID ?: toPeerID.takeIf { ContactIdentityResolver.isMeshPeerId(it) }
-        val nostrTarget = resolution.nostrPubkey
-            ?: runCatching { com.bitchat.android.favorites.FavoritesPersistenceService.shared.findNostrPubkeyForPeerID(toPeerID) }.getOrNull()
-            ?: com.bitchat.android.nostr.GeohashAliasRegistry.get(toPeerID)
-            ?: recipientNickname?.let { com.bitchat.android.nostr.GeohashAliasRegistry.get(it) }
-            ?: toPeerID.takeIf { ContactIdentityResolver.nostrPubkeyHex(it) != null }
+        val record = com.bitchat.android.identity.PeerIdentityStore.resolve(toPeerID)
+        val conversationID = ContactDirectory.canonicalConversationId(toPeerID)
+        val meshTarget = record.meshPeerID ?: toPeerID.takeIf { ContactIdentityResolver.isMeshPeerId(it) }
+        val nostrTarget = record.nostrPubkey
 
         val isBtOn = isBluetoothAdapterEnabled()
         val hasDiscoveredPeer = meshTarget != null && (isReady(mesh, meshTarget) || isConnected(mesh, meshTarget) || mesh.getPeerInfo(meshTarget) != null || mesh.getPeerNicknames().containsKey(meshTarget))
-        val targetID = meshTarget ?: toPeerID
         val wifiLan = com.bitchat.android.net.WifiLanMeshService.getInstance(context)
         val wifiDirect = com.bitchat.android.net.WifiDirectMeshService.getInstance(context)
 
-        val targetCandidates = listOfNotNull(
-            targetID,
-            toPeerID,
-            meshTarget,
-            nostrTarget,
-            conversationID.removePrefix("contact_").removePrefix("nostr_")
-        ).distinct()
+        val targetCandidates = (listOf(toPeerID, conversationID.removePrefix("contact_").removePrefix("nostr_")) + record.allPossibleKeys()).distinct()
 
         val lanKey = targetCandidates.firstOrNull { wifiLan.hasPeer(it) }
         val p2pKey = targetCandidates.firstOrNull { wifiDirect.hasPeer(it) }
@@ -200,11 +189,11 @@ class MessageRouter private constructor(
             }
             return RouteResult.DROPPED
         } else {
-            // BLE peer is not in direct range and not found on Local Wi-Fi LAN - try fast on-demand Wi-Fi Direct burst probe
+            // Check if fast on-demand Wi-Fi Direct burst probe finds peer
             val discoveredKey: String? = runBlocking {
-                withTimeoutOrNull(6000) {
+                withTimeoutOrNull(2000) {
                     wifiDirect.triggerOnDemandScan()
-                    for (i in 0 until 30) {
+                    for (i in 0 until 10) {
                         delay(200)
                         val found = targetCandidates.firstOrNull { wifiDirect.hasPeer(it) }
                         if (found != null) return@withTimeoutOrNull found
@@ -316,23 +305,14 @@ class MessageRouter private constructor(
             val iterator = queued.iterator()
             while (iterator.hasNext()) {
                 val entry = iterator.next()
-                val resolution = ContactDirectory.resolve(targetKey)
-                val meshTarget = resolution.meshPeerID ?: peerID.takeIf { isConnected(mesh, it) || mesh.getPeerInfo(it) != null || mesh.getPeerNicknames().containsKey(it) }
-                val nostrTarget = resolution.nostrPubkey
-                    ?: runCatching { com.bitchat.android.favorites.FavoritesPersistenceService.shared.findNostrPubkeyForPeerID(targetKey) }.getOrNull()
-                    ?: com.bitchat.android.nostr.GeohashAliasRegistry.get(targetKey)
-                    ?: entry.nickname?.let { com.bitchat.android.nostr.GeohashAliasRegistry.get(it) }
+                val record = com.bitchat.android.identity.PeerIdentityStore.resolve(targetKey)
+                val meshTarget = record.meshPeerID ?: peerID.takeIf { isConnected(mesh, it) || mesh.getPeerInfo(it) != null || mesh.getPeerNicknames().containsKey(it) }
+                val nostrTarget = record.nostrPubkey ?: entry.nickname?.let { com.bitchat.android.nostr.GeohashAliasRegistry.get(it) }
                 val isMeshLive = meshTarget != null && (isReady(mesh, meshTarget) || isConnected(mesh, meshTarget) || mesh.getPeerInfo(meshTarget) != null || mesh.getPeerNicknames().containsKey(meshTarget))
                 val timeEnqueued = clock() - entry.enqueuedAtMs
                 val isHandshakeTimedOut = timeEnqueued >= 7000L
 
-                val targetCandidates = listOfNotNull(
-                    targetKey,
-                    peerID,
-                    meshTarget,
-                    nostrTarget,
-                    targetKey.removePrefix("contact_").removePrefix("nostr_")
-                ).distinct()
+                val targetCandidates = (listOf(targetKey, peerID, targetKey.removePrefix("contact_").removePrefix("nostr_")) + record.allPossibleKeys()).distinct()
 
                 val wifiLan = com.bitchat.android.net.WifiLanMeshService.getInstance(context)
                 val wifiDirect = com.bitchat.android.net.WifiDirectMeshService.getInstance(context)
