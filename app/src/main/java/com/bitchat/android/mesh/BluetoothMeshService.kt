@@ -718,38 +718,15 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
             ) {
                 Log.i(TAG, "Device disconnected: ${device.address} (peerID: $peerID)")
 
-                // refresh peer list on disconnect.
+                // Refresh peer list so the UI reflects the current live connection state.
+                // Do NOT remove the peer record here — that matches original bitchat behaviour.
+                // Brief BLE link drops (interference, Doze, phone movement) are extremely common;
+                // the peer will re-advertise and reconnect within seconds. Aggressively removing
+                // the PeerInfo destroys the fingerprint mapping and breaks MessageRouter's
+                // hasDiscoveredPeer check, causing messages to fall through to LAN/Nostr even
+                // though BLE is perfectly functional. The 3-minute stale-peer sweep in
+                // cleanupStalePeers() will evict genuinely gone peers naturally.
                 try { peerManager.refreshPeerList() } catch (_: Exception) { }
-
-                // ConnectionTracker already removes an observed mapping only when this exact
-                // link is still current. Do not remove by reusable address here: this may be a late
-                // disconnect callback from a replaced GATT connection.
-
-                // If the peer that used this link does not come back within a short grace
-                // period (no other link, no traffic), tear down their Noise session instead of
-                // waiting for the 3-minute stale-peer sweep.
-                val resolvedPeerID = peerID ?: connectionManager.addressPeerMap[device.address]
-                if (resolvedPeerID != null) {
-                    val deviceAddress = device.address
-                    val disconnectedAt = System.currentTimeMillis()
-                    serviceScope.launch {
-                        delay(PEER_DISCONNECT_GRACE_MS)
-                        try {
-                            val linkBack =
-                                connectionManager.addressPeerMap.containsKey(deviceAddress) ||
-                                    connectionManager.addressPeerMap.containsValue(resolvedPeerID)
-                            val lastSeen = peerManager.getPeerInfo(resolvedPeerID)?.lastSeen ?: 0L
-                            val seenAfterDisconnect = lastSeen > disconnectedAt
-                            if (!linkBack && !seenAfterDisconnect) {
-                                Log.i(TAG, "Peer $resolvedPeerID did not return after disconnect; removing peer and Noise session")
-                                peerManager.removePeer(resolvedPeerID)
-                                try { peerManager.refreshPeerList() } catch (_: Exception) { }
-                            }
-                        } catch (e: Exception) {
-                            Log.w(TAG, "Disconnect grace check failed for $resolvedPeerID: ${e.message}")
-                        }
-                    }
-                }
             }
             
             override fun onRSSIUpdated(deviceAddress: String, rssi: Int) {
