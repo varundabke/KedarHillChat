@@ -47,10 +47,10 @@ class PeerReachabilityTracker private constructor(private val context: Context) 
     companion object {
         private const val TAG = "PeerReachabilityTracker"
 
-        private const val BLE_INTERVAL_MS = 5_000L
-        private const val LAN_INTERVAL_MS = 15_000L
-        private const val P2P_INTERVAL_MS = 30_000L
-        private const val NOSTR_INTERVAL_MS = 60_000L
+        private const val BLE_INTERVAL_MS = 15_000L
+        private const val LAN_INTERVAL_MS = 45_000L
+        private const val P2P_INTERVAL_MS = 90_000L
+        private const val NOSTR_INTERVAL_MS = 180_000L
 
         @Volatile
         private var instance: PeerReachabilityTracker? = null
